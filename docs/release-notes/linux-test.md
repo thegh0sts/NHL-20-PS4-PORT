@@ -2,7 +2,7 @@
 this build has only been compiled, never run. It may not start at all. If you try it, please report
 what happened, even if it worked: see "Reporting" below.
 
-It's the same NHL 20 port as the Windows v0.1.0 release, built for Linux: the same game fixes and
+It's the same NHL 20 port as the Windows v0.1.2 release, built for Linux: the same game fixes and
 settings, hold ○ for 2 seconds to quit, and the AMD-only instruction emulation for Intel CPUs.
 There's no launcher window yet: settings are in a text file.
 
