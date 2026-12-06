@@ -1,3 +1,5 @@
+<img width="1672" height="941" alt="EA_SPORTS_NHL_20_Recomp" src="https://github.com/user-attachments/assets/ad9ac9a2-b7e7-4d9b-97d3-55bb39d98a20" />
+
 # NHL 20 PS4 Port for Windows
 
 This project runs the **PS4 version** of *EA SPORTS NHL 20* natively on Windows. It isn't an emulator
