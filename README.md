@@ -13,7 +13,7 @@ NHL 20 runs on EA's Ignite engine, like NHL 19, NHL 21 and UFC 3, so this port s
 
 > [!IMPORTANT]
 > This project contains **no game files**. You need your own PS4 copy of the game (**CUSA15439**,
-> with update 1.10), dumped from your own console. Game files, and files made from them such as
+> with update 1.20), dumped from your own console. Game files, and files made from them such as
 > `boot-linked.bin`, must not be shared.
 
 > [!WARNING]
@@ -236,6 +236,17 @@ Please don't attach game files or anything from the `out` folder other than `run
 from the game and can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.1.2 (2026-12-06)
+
+- Fixed: missing reflections on the ice (the same fix as the NHL 19 port's v0.3.2)
+- Fixed a rare crash in the graphics code (a texture looked up after it had been moved)
+- The SimThread crash fix of v0.1.1 is narrower: only the stack accesses that must stay together
+  are left alone, so the rest of those functions stays protected
+
+### v0.1.1 (2026-11-18)
+
+- Fixed the SimThread crash ("Guest fault ... at guest offset 0x710df7")
 
 ### v0.1.0 (2026-11-15)
 
