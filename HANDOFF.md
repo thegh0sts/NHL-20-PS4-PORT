@@ -11,7 +11,7 @@ State on 2026-11-18, updated 2026-12-08. The next thing to do is at the end, und
   most fixes are shared with those repos (see **Shared code** below).
 - Game: **CUSA15439** (North America) with update **1.20**, recognised by a fingerprint of its
   executable (`scripts/game_check.py`, profile `nhl20`). Offline only (no online mode).
-- Repo: `C:\Users\kshla\source\repos\NHL-20-PS4-PORT`, GitHub `thegh0sts/NHL-20-PS4-PORT` (public).
+- Repo: `I:\PS4-ports\NHL-20-PS4-PORT` (moved on 2026-12-22), GitHub `thegh0sts/NHL-20-PS4-PORT` (public).
   Commits use `17183580+thegh0sts@users.noreply.github.com`.
 - **Never commit or publish game files or files made from them**: `nhl20\` (the dump), `out\`
   (`boot*.bin`, `eboot.elf`, …), `user\`. Only `out\run.txt` and launcher logs can be shared.
@@ -43,6 +43,7 @@ bash scripts/package-msys2.sh                       # dist/NHL20Native-windows-x
 | v0.1.0 | 2026-11-15 | First test release: boots, menus, Play Now matches; launcher `NHL20.exe` |
 | v0.1.1 | 2026-11-17 | Fix for the SimThread crash (red zone, first version, see below) |
 | v0.1.2 | 2026-12-06 | Ice reflections (padded render-target alias, `BB_PADDED_RT_ALIAS=0` turns it off), a texture-cache crash fix, the narrower red-zone fix |
+| v0.1.3 | 2026-12-22 | AMD FSR 3.1 (experimental) in the launcher (`BB_UPSCALER=fsr3`) |
 
 Release notes: `docs/release-notes/`.
 

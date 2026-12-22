@@ -104,7 +104,9 @@ static const wchar_t *const present_names[] = {L"Mailbox (capped at 2x refresh o
 static const wchar_t *const present_modes[] = {L"Mailbox", L"Fifo", L"Immediate"};
 /* Upscaling at present (spatial, so it fits any game): FSR 1.0 when the window or screen is
  * larger than the game's output; RCAS sharpening with it (attenuation in stops: lower = sharper). */
-static const wchar_t *const upscaler_names[] = {L"Off (bilinear)", L"AMD FSR 1.0"};
+/* FSR 3.1 (experimental, from NHL 19 v0.4.3): the port's temporal upscaler on the game's scene colour
+ * (BB_UPSCALER=fsr3), object motion off. */
+static const wchar_t *const upscaler_names[] = {L"Off (bilinear)", L"AMD FSR 1.0", L"AMD FSR 3.1 (experimental)"};
 static const wchar_t *const sharpness_names[] = {L"Off", L"Low", L"Medium", L"High"};
 static const wchar_t *const sharpness_attenuation[] = {L"2000", L"1000", L"500", L"200"};
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
@@ -127,7 +129,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_FULLSCREEN", L"BB_VK_VALIDATION", L"BB_FRAME_STATS", L"BB_MENU_TRACE", L"BB_GAMEPAD", L"BB_NEO",
     L"BB_READBACKS", L"BB_READBACK_LINEAR", L"BB_GPU_WRITE_TWINS", L"BB_WRITE_WINDOW", L"BB_FLIP_RATE", L"BB_VBLANK_HZ",
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
-    L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
+    L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_UPSCALER", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
@@ -985,6 +987,7 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
         game_env(L"BB_SKIP_MOVIE_FILE", clip);
     }
     game_env(L"BB_FSR1", settings.upscaler == 1 ? L"1" : L"0");
+    game_env(L"BB_UPSCALER", settings.upscaler == 2 ? L"fsr3" : L"off");
     game_env(L"BB_RCAS", settings.sharpness ? L"1" : L"0");
     game_env(L"BB_RCAS_ATTENUATION", sharpness_attenuation[settings.sharpness]);
     SetEnvironmentVariableW(L"BB_UFFD", L"0");            /* Linux only */
