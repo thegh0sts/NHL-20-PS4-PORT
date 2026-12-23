@@ -45,6 +45,7 @@ bash scripts/package-msys2.sh                       # dist/NHL20Native-windows-x
 | v0.1.2 | 2026-12-06 | Ice reflections (padded render-target alias, `BB_PADDED_RT_ALIAS=0` turns it off), a texture-cache crash fix, the narrower red-zone fix |
 | v0.1.3 | 2026-12-22 | Withdrawn: the "FSR 3.1" option never started in the game. |
 | v0.1.4 | 2026-12-23 | Native 1440p/4K (`patches/NHL20-Resolution.xml`, `BB_RENDER`), the new launcher (`launcher/imgui`), FSR 3.1 option removed |
+| v0.1.5 | 2026-12-23 | The FPS overlay (`gpu/shim/bbport_counter.h`, `fps_box` in bbport.ini), launcher text fixes |
 
 Release notes: `docs/release-notes/`.
 

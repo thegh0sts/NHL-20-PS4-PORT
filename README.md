@@ -57,9 +57,11 @@ crowd drawn correctly. Everything else is still to be checked.
   - developer switches (frame statistics, Vulkan validation, shader cache, logs)
   - a Steam shortcut, and `--play` to start without the window
 - **Native 1440p and 4K**: the game itself draws the bigger picture, menus included. This needs a
-  strong graphics card and about 4 GB more memory. 900p (the PS4's size) is the default, and 1080p is
+  strong graphics card with more than 4 GB of memory, and about 4 GB more PC memory. 900p (the PS4's size) is the default, and 1080p is
   the PS4 Pro's
 - **In-game overlay** (Insert, or L3+R3 on a controller) to change settings while you play
+- **FPS overlay** with frame time and its graph, the clock, graphics memory, processor load, and the
+  picture's size with what scales it. Turn it off, or set how solid its box is, in either menu
 - **Hold ○ for 2 seconds** on any screen to quit: "Quit NHL 20?", ✕ yes, ○ no
 - The Ignite graphics settings that make NHL 19 draw correctly, applied to NHL 20
 
@@ -265,6 +267,13 @@ Please don't attach game files or anything from the `out` folder other than `run
 from the game and can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.1.5 (2026-12-23)
+
+- **New FPS overlay**: frame time graph, clock, graphics memory, processor load, and the picture's size
+  with what scales it. How solid its box is can be set
+- The launcher says that 1440p and 4K need a graphics card with more than 4 GB of memory, and names the
+  right update (1.20)
 
 ### v0.1.4 (2026-12-23)
 
