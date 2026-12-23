@@ -41,9 +41,10 @@ if [[ ${BB_SKIP_PREPARE:-0} != 1 ]]; then
     aerolib_args=(); [[ -f share/aerolib.inl ]] && aerolib_args=(--aerolib share/aerolib.inl)
     python3 tools/gen_import_names.py --out "$out" "${aerolib_args[@]}"
     python3 scripts/content_profile.py "$game" --out "$out" --sku "${BB_CONTENT_SKU:-full}"
-    python3 scripts/patches.py --patches-dir "${BB_PATCHES_DIR:-patches}" --patches-config "${BB_PATCHES_CONFIG:-patches.json}" \
-        --app-version "$version" --title-id "$title" --out "$out" --settings "$BB_CONFIG"
 fi
+# The patches every time, also with BB_SKIP_PREPARE=1 (it takes a moment): BB_RENDER picks one.
+python3 scripts/patches.py --patches-dir "${BB_PATCHES_DIR:-patches}" --patches-config "${BB_PATCHES_CONFIG:-patches.json}" \
+    --app-version "$version" --title-id "$title" --out "$out" --settings "$BB_CONFIG"
 patch_args=(); [[ -f $out/patches.bin ]] && patch_args=(--patches "$out/patches.bin")
 export BB_NEO=${BB_NEO:-0}
 # NHL 19: with the runtime's offline network answers the sim thread reads an online-service object

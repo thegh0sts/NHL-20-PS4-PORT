@@ -8,7 +8,11 @@ A line may carry Signature="41 8b ?? ..." (hex bytes, ?? for any byte) and Signa
 the write goes, from the signature's start). The write goes to Address when the signature matches
 there (the 1.21 build for firmware 5.05); otherwise to the one place in the executable where it
 matches (the 6.72+ build, whose code sits at other addresses). No match, or more than one: the
-patch is skipped whole, with a log line.
+patch is skipped whole, with a log line. Relocate="false": only at Address (code with relative jumps
+cannot move); a mismatch there skips the patch.
+
+BB_RENDER=1440 or 2160 (the launcher's Game resolution) adds that size's patch (RENDER_PATCHES) to the
+ones chosen.
 
 Patch files: patches/*.xml in the checkout (patches/CrashTeamRacing.xml, from
 illusionyy/PS-Game-Patch) and any folder named with --patches-dir. A patch is applied when the
@@ -17,6 +21,7 @@ lists it under "enabled", or when its file marks it isEnabled and patches.json d
 """
 import argparse
 import json
+import os
 import re
 import struct
 import sys
@@ -32,6 +37,9 @@ APP_VERSION='01.21'
 GAME_PATCH_KEYS={'patch_60fps':'CrashTeamRacing.xml/60 FPS Unlock',
                  'patch_no_motion_blur':'CrashTeamRacing.xml/Disable Motion Blur',
                  'patch_pro_1080p':'CrashTeamRacing.xml/Resolution Patch (1080p for PS4 Pro)'}
+
+
+RENDER_PATCHES={'1440':'NHL20-Resolution.xml/Resolution 2560x1440','2160':'NHL20-Resolution.xml/Resolution 3840x2160'}
 
 
 def read_settings(path):
@@ -82,6 +90,8 @@ def locate(line, offset, elf):
             if start<=vaddr and vaddr-start<size: return pos+vaddr-start
     pos=at(offset-shift)
     if pos is not None and rx.match(elf,pos): return offset
+    if line.get('Relocate','true').lower()=='false':
+        raise ValueError(f'patch site for {line.get("Address")} does not match its signature (Relocate="false")')
     hits=[]
     for start,pos,size in loads:
         hits+=[start+m.start()-pos for m in rx.finditer(elf,pos,pos+size)]
@@ -130,6 +140,9 @@ def external_selection(found, config, ini=None):
     if config and Path(config).is_file():
         settings=json.loads(Path(config).read_text())
     enabled,disabled=set(settings.get('enabled',[])),set(settings.get('disabled',[]))
+    render=RENDER_PATCHES.get(os.environ.get('BB_RENDER',''))
+    if render:
+        enabled-=set(RENDER_PATCHES.values()); enabled.add(render); disabled.discard(render)
     for key,patch in GAME_PATCH_KEYS.items():
         if (ini or {}).get(key)=='1': enabled.add(patch); disabled.discard(patch)
     return [(key,path,meta) for key,path,meta in found

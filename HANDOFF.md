@@ -43,7 +43,8 @@ bash scripts/package-msys2.sh                       # dist/NHL20Native-windows-x
 | v0.1.0 | 2026-11-15 | First test release: boots, menus, Play Now matches; launcher `NHL20.exe` |
 | v0.1.1 | 2026-11-17 | Fix for the SimThread crash (red zone, first version, see below) |
 | v0.1.2 | 2026-12-06 | Ice reflections (padded render-target alias, `BB_PADDED_RT_ALIAS=0` turns it off), a texture-cache crash fix, the narrower red-zone fix |
-| v0.1.3 | 2026-12-22 | AMD FSR 3.1 (experimental) in the launcher (`BB_UPSCALER=fsr3`) |
+| v0.1.3 | 2026-12-22 | Withdrawn: the "FSR 3.1" option never started in the game. |
+| v0.1.4 | 2026-12-23 | Native 1440p/4K (`patches/NHL20-Resolution.xml`, `BB_RENDER`), the new launcher (`launcher/imgui`), FSR 3.1 option removed |
 
 Release notes: `docs/release-notes/`.
 
@@ -119,29 +120,11 @@ The same `src/runtime_fp.c` is in NHL 19 (`NHL-19-PS4-PORT-WINDOWS`), NHL 21, NH
   loaded: cause unknown.
 - NHL 19, NHL 24, Madden: the improved fix is in the working tree, uncommitted.
 
-## Launcher redesign (designed, not in the code yet)
+## The launcher (v0.1.4)
 
-NHL 19's launcher (v0.3.3) was redesigned on 2026-12-06/07:
+`NHL20.exe` starts `bin\NHL20Launcher.exe` (`launcher/imgui/nhl_launcher.cpp`, the same file as NHL 19's; `game.h` holds what is NHL 20's). Without it, or with `--classic`, it shows the old Win32 window, which still has the controller's buttons and keys. `--play` starts the game from both.
 
-- tabs across the top (Game, Display, Online, Controls, Advanced, Log);
-- option selectors instead of drop-downs;
-- the banner from the user's dump (`sce_sys\pic1.png`) or a `banner.png` beside the exe; **never EA art in the repo**;
-- light/dark themes with a sun/moon switch in the footer, light by default;
-- self-update (`scripts/self_update.py`);
-- a Monitor setting (`BB_DISPLAY`).
-
-NHL 20 still has the old launcher. The plan is the same layout without the Online tab (NHL 20 is offline only), themed from the NHL 20 art. The design is the Claude design canvas "NHL 20 launcher" (https://claude.ai/artifact/Ud2WL9yZcTJCHAnJa7aiK7): board Main, plus Light/Dark per tab.
-
-Palettes:
-
-| Theme | Background | Accent | Second colour |
-|---|---|---|---|
-| Light (default) | `#F1ECFA` | magenta `#A214D6` | blue `#2341C8` |
-| Dark | `#12062A` | magenta `#C21DF2` | blue `#2541D3` |
-
-Languages: the same 7 as NHL 21 (ENG (US), FRE, GER, SWE, FIN, CZE, RUS; game ids ENG_US, FRE_FR, GER_DE, SWE_SE, FIN_FI, CZE_CZ, RUS_RU).
-
-Port it from NHL 19's `packaging/windows/sacredfire_launcher.c`, or NHL 21's adapted copy, then add the theme. Also port `scripts/self_update.py` and its test, and the `banner.png` step in `scripts/package-msys2.sh` and `package-windows.sh`.
+`scripts/try-resolution.sh 1440p|4k [--check]` tests the resolution patch from the repo. `tools/find_render_size.py` found its two places by comparing the game with NHL 19.
 
 ## Local multiplayer (couch play)
 
@@ -175,8 +158,7 @@ Test: CPU vs CPU through the pre-game and a goal replay with `BB_FRAME_STATS=1 B
 
 ## Next steps
 
-1. Tell players about Score Clock Calibration: add a note to the README (not there yet) and to the next release's notes.
-2. Port the performance work above (after NHL 21), then release.
-3. Port the redesigned launcher (above).
-4. Test local multiplayer with 2-4 controllers, then update the README's status table.
-5. Check whether the improved red-zone fix was released in NHL 19, NHL 24 and Madden (NHL 21 released it in v0.1.2).
+1. Port the performance work above (after NHL 21), then release.
+2. The new launcher on Linux, with the 1440p / 4K setting (`nhl20.sh` has neither).
+3. Test local multiplayer with 2-4 controllers, then update the README's status table.
+4. Check whether the improved red-zone fix was released in NHL 19, NHL 24 and Madden (NHL 21 released it in v0.1.2).

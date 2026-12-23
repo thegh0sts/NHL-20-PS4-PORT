@@ -55,6 +55,11 @@ mkdir -p "$stage/bin" "$stage/python" "$stage/share" "$stage/licenses" "$stage/t
 llvm-strip --strip-debug -o "$stage/$launcher_exe" "$root/bin/SacredFire.exe"
 for exe in sacredfire-game.exe bb-gpu-capabilities.exe; do llvm-strip --strip-debug -o "$stage/bin/$exe" "$root/bin/$exe"; done
 
+# The new launcher window (launcher/imgui): bin\NHL20Launcher.exe beside SDL3.dll; NHL20.exe
+# opens it, and Play there starts NHL20.exe --play. Without it NHL20.exe shows its own, older window.
+new_launcher=bin/${launcher_exe%.exe}Launcher.exe
+[[ -f $root/bin/nhl-launcher.exe ]] && llvm-strip --strip-debug -o "$stage/$new_launcher" "$root/bin/nhl-launcher.exe"
+
 # DLL closure from each PE's import table; Windows' own DLLs are not shipped.
 declare -A seen
 resolve() {
@@ -66,7 +71,7 @@ resolve() {
         winmm.dll|imm32.dll|version.dll|setupapi.dll|cfgmgr32.dll|dwmapi.dll|uxtheme.dll|crypt32.dll|msvcrt.dll|vulkan-1.dll|\
         api-ms-win-*|ext-ms-*|dbghelp.dll|synchronization.dll|onecore.dll|comdlg32.dll|hid.dll|xinput*.dll|dinput8.dll|\
         d3d11.dll|d3d12.dll|dxgi.dll|opengl32.dll|wininet.dll|urlmon.dll|iphlpapi.dll|dxcore.dll|windows.*.dll|avrt.dll|mmdevapi.dll|\
-        userenv.dll|secur32.dll|ncrypt.dll|mfplat.dll|mfreadwrite.dll|mf.dll|propsys.dll|winhttp.dll)
+        userenv.dll|secur32.dll|sspicli.dll|ncrypt.dll|mfplat.dll|mfreadwrite.dll|mf.dll|propsys.dll|winhttp.dll)
             ;;
         *)
             [[ -n ${seen[$lower]:-} ]] && continue
@@ -86,6 +91,7 @@ resolve() {
 }
 echo 'package-msys2: DLL closure'
 resolve "$stage/bin/sacredfire-game.exe"; resolve "$stage/bin/bb-gpu-capabilities.exe"; resolve "$stage/$launcher_exe"
+[[ -f $stage/$new_launcher ]] && resolve "$stage/$new_launcher"
 
 # Embeddable Python + the preparation scripts (as package-windows.sh).
 python3 - "$python_zip" "$stage/python" <<'PY'
@@ -114,6 +120,7 @@ cp packaging/windows/README-Windows.md "$stage/README-Windows.md"
 
 # Licences: the submodules, then MSYS2's copies for the libraries it supplied.
 cp gpu/third_party/imgui/LICENSE.txt "$stage/licenses/Dear-ImGui-LICENSE.txt"
+cp launcher/imgui/fonts/OFL-*.txt "$stage/licenses/"
 cp third_party/LibAtrac9/LICENSE "$stage/licenses/LibAtrac9-LICENSE.txt" 2>/dev/null || cp third_party/LibAtrac9/LICENSE.md "$stage/licenses/LibAtrac9-LICENSE.md" 2>/dev/null || true
 cp gpu/third_party/fsr-vulkan/LICENSE* "$stage/licenses/" 2>/dev/null || true
 cp gpu/third_party/sirit/LICENSE.txt "$stage/licenses/sirit-LICENSE.txt" 2>/dev/null || true

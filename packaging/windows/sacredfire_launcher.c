@@ -4,7 +4,7 @@
  *
  * Window: the game folder (picker; the game check decides), the game language, online play
  * (Offline, Join server: the host's address, Host server: this PC runs tools\ufc3_server.py for
- * the session, see "Host server" below), the controller for port 1, the game patches (written to bbport.ini as the in-game menu does), PS4 Pro mode, fullscreen,
+ * the session, see "Host server" below), the controller for port 1, the game patches (written to bbport.ini as the in-game menu does), fullscreen,
  * the developer switches (frame statistics, Vulkan validation, clear the shader cache, menu
  * trace), the log folder (empty: logs beside the launcher; BB_LOG_DIR wins over the window), Play/Stop, the
  * log of the run, and buttons for the logs and data folders. Settings are kept in
@@ -20,12 +20,16 @@
  * <data>\logs when the launcher's folder cannot be written), and to the console
  * when started from one.
  * Command line: `--play` starts the game at once with the saved settings and no window (Steam
- * shortcuts); `--game <folder>` sets the folder; other arguments go to the game.
+ * shortcuts); `--game <folder>` sets the folder; `--add-to-steam` adds the Steam shortcut and quits;
+ * other arguments go to the game. With no arguments the new launcher opens (bin\NHL20Launcher.exe,
+ * launcher/imgui; new_launcher below); `--classic` opens this window, as does a new launcher that is
+ * missing or cannot start. It starts the game with --play; its settings that this window doesn't show
+ * (monitor, update folder) are kept and used.
  * Look (UFC-28): the colours of the UFC 3 retail cover (near-black, gold, UFC red for Play/Stop),
  * owner-drawn buttons and check boxes, sections drawn by the window; the banner shows the game's
  * own sce_sys\icon0.png (or pic1.png) read with WIC from the user's dump: no EA art is shipped.
- * Game resolution 2K / 4K (experimental, UFC-45/46): PS4 Pro with a 3840x2160 VideoOut and the
- * scene patch of patches\experiments\ufc46-1440p / ufc45-4k; in game: VIDEO -> Favor Resolution.
+ * Game resolution (render= in sacredfire.ini): 900p, the PS4's; 1080p, the PS4 Pro's (BB_NEO=1);
+ * 1440p and 4K, patches\NHL20-Resolution.xml (BB_RENDER) and more memory (BB_DMEM_MB).
  * Data (generated files, saves, shader cache, bbport.ini, logs): %LOCALAPPDATA%\SacredFire, or
  * BB_DATA_DIR; BB_DATA_DIR=. keeps everything beside the executable. UTF-8 inside (the manifest
  * selects the UTF-8 code page), UTF-16 at the Win32 calls. */
@@ -60,11 +64,15 @@ static wchar_t python[PATHW], game_exe[PATHW], caps_exe[PATHW];
 /* ---- settings (<data>\sacredfire.ini) ---- */
 typedef struct {
     wchar_t game[PATHW], gamepad[128], player[32];
+    wchar_t update[PATHW]; /* the update's folder when it is not beside the game folder (empty: found there) */
+    int monitor;              /* the screen the game opens on: 0 the primary, else its number in SDL's order (BB_DISPLAY) */
+    wchar_t monitor_name[128]; /* its name, for the new launcher to find it again */
+    int dark, update_never;   /* the new launcher's, kept */
     /* Online play: offline, join the server at join_address, or host one at host_address (an
      * IPv4 address of this PC the friend reaches: LAN or VPN). BB_ONLINE_SERVER is the one in use. */
     int online_mode;
     wchar_t join_address[256], host_address[64];
-    int neo, fullscreen, clear_cache, validation, frame_stats, menu_trace;
+    int fullscreen, clear_cache, validation, frame_stats, menu_trace;
     /* UFC 3, as the GoW3R launcher's Video panel: the PS4 output size, the frame-rate cap,
      * the swapchain present mode; show_fps mirrors bbport.ini. */
     int resolution, fps_mode, present_mode, show_fps, upscaler, sharpness;
@@ -76,17 +84,18 @@ typedef struct {
      * BB_LOG_DIR wins over it. */
     wchar_t log_dir[PATHW];
 } Settings;
-static Settings settings = {.resolution = 1, .fps_mode = 5, .present_mode = 2, .upscaler = 0, .sharpness = 2, .skip_movies = 0};
+static Settings settings = {.resolution = 0, .fps_mode = 5, .present_mode = 2, .upscaler = 0, .sharpness = 2, .skip_movies = 0};
 /* Choices of the Video panel (index = the saved value). */
-/* NHL 19: 720p / 1080p (UFC 3's 2K / 4K are scene patches for UFC 3; a saved 2 or 3 from elsewhere reads as 720p). */
-static const wchar_t *const resolution_names[] = {L"1280x720", L"1920x1080"};
-/* 2K and 4K (UFC-45/46, validated on Linux): PS4 Pro with a 3840x2160 VideoOut in both, and the
- * experiment's patch (patches\experiments\<dir>, its own patches json) turning the game's
- * 3200x1800 Favor Resolution scene into 2560x1440 / 3840x2160. The scene only grows with
- * VIDEO -> Favor Resolution chosen in the game. */
-static const wchar_t *const resolution_w[] = {L"1280", L"1920", L"3840", L"3840"}, *const resolution_h[] = {L"720", L"1080", L"2160", L"2160"};
-static const wchar_t *const resolution_experiment[] = {NULL, NULL, L"ufc46-1440p", L"ufc45-4k"};
-static const wchar_t *const resolution_experiment_config[] = {NULL, NULL, L"patches-1440p.json", L"patches-4k.json"};
+/* The size the game draws at, saved as its height (render=): 900p is the PS4's (its menus and output are
+ * 1080p); 1080p the PS4 Pro's (BB_NEO=1); 1440p and 4K, menus and output too, patches\NHL20-Resolution.xml
+ * (after Kravickas's NHL 19 patch), which patches.py applies for BB_RENDER; the game then asks for about 4 GiB
+ * more memory. Before v0.1.4: neo= for 1080p, and resolution= for the output. */
+static const wchar_t *const resolution_names[] = {L"1600x900", L"1920x1080", L"2560x1440", L"3840x2160"};
+static const wchar_t *const resolution_ids[] = {L"900", L"1080", L"1440", L"2160"};
+static int resolution_index_of(const wchar_t *id) {
+    for (int i = 0; i < (int)(sizeof(resolution_ids) / sizeof(resolution_ids[0])); ++i) if (!wcscmp(resolution_ids[i], id)) return i;
+    return -1;
+}
 static const wchar_t *const display_names[] = {L"Same as the game", L"1920x1080 (Full HD)", L"2560x1440 (2K)", L"3840x2160 (4K)"};
 static const wchar_t *const display_sizes[] = {NULL, L"1920x1080", L"2560x1440", L"3840x2160"};
 static const wchar_t *const fps_names[] = {L"60 FPS", L"90 FPS", L"120 FPS", L"144 FPS", L"240 FPS", L"Unlimited"};
@@ -104,20 +113,17 @@ static const wchar_t *const present_names[] = {L"Mailbox (capped at 2x refresh o
 static const wchar_t *const present_modes[] = {L"Mailbox", L"Fifo", L"Immediate"};
 /* Upscaling at present (spatial, so it fits any game): FSR 1.0 when the window or screen is
  * larger than the game's output; RCAS sharpening with it (attenuation in stops: lower = sharper). */
-/* FSR 3.1 (experimental, from NHL 19 v0.4.3): the port's temporal upscaler on the game's scene colour
- * (BB_UPSCALER=fsr3), object motion off. */
-static const wchar_t *const upscaler_names[] = {L"Off (bilinear)", L"AMD FSR 1.0", L"AMD FSR 3.1 (experimental)"};
+/* A saved 2 was "FSR 3.1" (v0.1.3, withdrawn), which never started in this game: it is FSR 1.0. */
+static const wchar_t *const upscaler_names[] = {L"Off (bilinear)", L"AMD FSR 1.0"};
 static const wchar_t *const sharpness_names[] = {L"Off", L"Low", L"Medium", L"High"};
 static const wchar_t *const sharpness_attenuation[] = {L"2000", L"1000", L"500", L"200"};
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
-/* The PS4 system language (BB_LANGUAGE, the system parameter the game reads): the languages
- * whose text the game ships (samplegame\data\kettle\loc: eng_us, fre_fr, ger_de, ita_it,
- * spa_es, spa_mx, por_br, pol_pl, rus_ru, jpn_jp, chi_hk), and Portuguese (Portugal), which it
- * has no text of. The first is the default; the id is saved (language=). */
+/* The PS4 system language (BB_LANGUAGE, the system parameter the game reads): NHL 20's text languages
+ * (ENG_US, FRE_FR, GER_DE, SWE_SE, FIN_FI, CZE_CZ, RUS_RU). The first is the default; the id is saved
+ * (language=); an id saved for another language (the UFC 3 list) reads as the default. */
 static const wchar_t *const language_names[] = {
-    L"English (US)", L"French", L"German", L"Italian", L"Spanish (Spain)", L"Spanish (Latin America)",
-    L"Portuguese (Brazil)", L"Portuguese (Portugal)", L"Polish", L"Russian", L"Japanese", L"Chinese (Traditional)"};
-static const wchar_t *const language_ids[] = {L"1", L"2", L"4", L"5", L"3", L"20", L"17", L"7", L"16", L"8", L"0", L"10"};
+    L"English (US)", L"French", L"German", L"Swedish", L"Finnish", L"Czech", L"Russian"};
+static const wchar_t *const language_ids[] = {L"1", L"2", L"4", L"13", L"12", L"23", L"8"};
 static int language_index_of(const wchar_t *id) {
     for (int i = 0; i < COUNT(language_ids); ++i) if (!wcscmp(language_ids[i], id)) return i;
     return -1;
@@ -129,8 +135,8 @@ static const wchar_t *const managed_env[] = {
     L"BB_FULLSCREEN", L"BB_VK_VALIDATION", L"BB_FRAME_STATS", L"BB_MENU_TRACE", L"BB_GAMEPAD", L"BB_NEO",
     L"BB_READBACKS", L"BB_READBACK_LINEAR", L"BB_GPU_WRITE_TWINS", L"BB_WRITE_WINDOW", L"BB_FLIP_RATE", L"BB_VBLANK_HZ",
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
-    L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_UPSCALER", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
-    L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
+    L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
+    L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG", L"BB_DISPLAY", L"BB_RENDER", L"BB_DMEM_MB",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -210,7 +216,7 @@ static void settings_load(void) {
     FILE *f = _wfopen(path, L"r, ccs=UTF-8");
     if (!f) return;
     wchar_t line[PATHW];
-    int mode_saved = 0;
+    int mode_saved = 0, render_saved = 0;
     while (fgetws(line, PATHW, f)) {
         trimw(line);
         wchar_t *eq = wcschr(line, L'=');
@@ -224,17 +230,22 @@ static void settings_load(void) {
         else if (!wcscmp(line, L"online_mode")) {
             for (int i = 0; i < 3; ++i) if (!wcscmp(online_mode_ids[i], value)) { settings.online_mode = i; mode_saved = 1; }
         }
-        else if (!wcscmp(line, L"neo")) settings.neo = _wtoi(value);
+        else if (!wcscmp(line, L"neo")) { if (!render_saved) settings.resolution = _wtoi(value) ? 1 : 0; } /* before render= */
+        else if (!wcscmp(line, L"render")) { const int i = resolution_index_of(value); if (i >= 0) { settings.resolution = i; render_saved = 1; } }
+        else if (!wcscmp(line, L"update")) wcsncpy(settings.update, value, PATHW - 1);
+        else if (!wcscmp(line, L"monitor")) settings.monitor = _wtoi(value) > 0 ? _wtoi(value) : 0;
+        else if (!wcscmp(line, L"monitor_name")) wcsncpy(settings.monitor_name, value, 127);
+        else if (!wcscmp(line, L"dark")) settings.dark = _wtoi(value) != 0;
+        else if (!wcscmp(line, L"update_check")) settings.update_never = !_wtoi(value);
         else if (!wcscmp(line, L"fullscreen")) settings.fullscreen = _wtoi(value);
         else if (!wcscmp(line, L"clear_cache")) settings.clear_cache = _wtoi(value);
         else if (!wcscmp(line, L"validation")) settings.validation = _wtoi(value);
         else if (!wcscmp(line, L"frame_stats")) settings.frame_stats = _wtoi(value);
         else if (!wcscmp(line, L"menu_trace")) settings.menu_trace = _wtoi(value);
-        else if (!wcscmp(line, L"resolution")) settings.resolution = clampi(_wtoi(value), COUNT(resolution_names));
         else if (!wcscmp(line, L"fps_mode")) settings.fps_mode = legacy_fps_index[clampi(_wtoi(value), 5)];
         else if (!wcscmp(line, L"fps_limit")) { const int i = fps_index_of(value); if (i >= 0) settings.fps_mode = i; }
         else if (!wcscmp(line, L"present_mode")) settings.present_mode = clampi(_wtoi(value), COUNT(present_names));
-        else if (!wcscmp(line, L"upscaler")) settings.upscaler = clampi(_wtoi(value), COUNT(upscaler_names));
+        else if (!wcscmp(line, L"upscaler")) settings.upscaler = _wtoi(value) == 2 ? 1 : clampi(_wtoi(value), COUNT(upscaler_names));
         else if (!wcscmp(line, L"sharpness")) settings.sharpness = clampi(_wtoi(value), COUNT(sharpness_names));
         else if (!wcscmp(line, L"skip_movies")) settings.skip_movies = _wtoi(value);
         else if (!wcscmp(line, L"log_dir")) wcsncpy(settings.log_dir, value, PATHW - 1);
@@ -251,10 +262,12 @@ static void settings_save(void) {
     if (!f) return;
     fwprintf(f, L"player=%ls\nonline_mode=%ls\nonline_server=%ls\nhost_address=%ls\n", settings.player,
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
-    fwprintf(f, L"game=%ls\ngamepad=%ls\nneo=%d\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
-                L"resolution=%d\nfps_limit=%ls\npresent_mode=%d\nupscaler=%d\nsharpness=%d\ndisplay=%d\nskip_movies=%d\nlanguage=%ls\nlog_dir=%ls\n",
-             settings.game, settings.gamepad, settings.neo, settings.fullscreen, settings.clear_cache, settings.validation,
-             settings.frame_stats, settings.menu_trace, settings.resolution, fps_limits[settings.fps_mode], settings.present_mode,
+    fwprintf(f, L"update=%ls\nupdate_check=%d\ndark=%d\nmonitor=%d\nmonitor_name=%ls\n", settings.update, !settings.update_never,
+             settings.dark, settings.monitor, settings.monitor_name);
+    fwprintf(f, L"game=%ls\ngamepad=%ls\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
+                L"render=%ls\nfps_limit=%ls\npresent_mode=%d\nupscaler=%d\nsharpness=%d\ndisplay=%d\nskip_movies=%d\nlanguage=%ls\nlog_dir=%ls\n",
+             settings.game, settings.gamepad, settings.fullscreen, settings.clear_cache, settings.validation,
+             settings.frame_stats, settings.menu_trace, resolution_ids[settings.resolution], fps_limits[settings.fps_mode], settings.present_mode,
              settings.upscaler, settings.sharpness, settings.display, settings.skip_movies, language_ids[settings.language], settings.log_dir);
     fclose(f);
 }
@@ -820,8 +833,8 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     static wchar_t merged_game[PATHW];
     {
         static char merged[PATHW * 3];
-        const wchar_t *args[] = {game};
-        if (script(L"scripts", L"merge_update.py", args, 1, merged, sizeof(merged))) {
+        const wchar_t *args[] = {game, settings.update};
+        if (script(L"scripts", L"merge_update.py", args, settings.update[0] ? 2 : 1, merged, sizeof(merged))) {
             logf("%s", merged);
             fail(L"Merging the 1.20 update into the game folder failed (see the log).");
             return 2;
@@ -871,19 +884,13 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     if (script(L"tools", L"gen_import_names.py", names_args, 4, NULL, 0)) { fail(L"gen_import_names.py failed (see the log)"); return 2; }
     const wchar_t *content_args[] = {game, L"--out", out, L"--sku", env_or(L"BB_CONTENT_SKU", L"full")};
     if (script(L"scripts", L"content_profile.py", content_args, 5, NULL, 0)) { fail(L"content_profile.py failed (see the log)"); return 2; }
-    /* 2K / 4K: the experiment's folder and json instead of the community patches (as
-     * tools/ufc45-4k-test.sh and ufc46-1440p-test.sh run them); a BB_PATCHES_DIR or
-     * BB_PATCHES_CONFIG the launcher was started with wins. */
-    const wchar_t *experiment = resolution_experiment[settings.resolution];
+    /* 1440p / 4K: patches.py adds the size's patch to the others. */
+    const int patched_size = settings.resolution >= 2;
+    game_env(L"BB_RENDER", patched_size ? resolution_ids[settings.resolution] : NULL);
+    game_env(L"BB_DMEM_MB", patched_size ? L"9216" : NULL);
+    /* A BB_PATCHES_DIR or BB_PATCHES_CONFIG the launcher was started with wins. */
     wchar_t patches_dir[PATHW], patches_config[PATHW];
-    if (experiment) {
-        join(patches_dir, PATHW, root, L"patches\\experiments"); join(patches_dir, PATHW, patches_dir, experiment);
-        join(patches_config, PATHW, patches_dir, resolution_experiment_config[settings.resolution]);
-        if (!given_env(L"BB_PATCHES_CONFIG") && !exists(patches_config)) {
-            wchar_t m[PATHW + 128]; _snwprintf(m, PATHW + 128, L"%ls is missing: the package is incomplete (2K / 4K need it).", patches_config);
-            m[PATHW + 127] = 0; fail(m); return 2;
-        }
-    } else { join(patches_dir, PATHW, root, L"patches"); join(patches_config, PATHW, data, L"patches.json"); }
+    join(patches_dir, PATHW, root, L"patches"); join(patches_config, PATHW, data, L"patches.json");
     const wchar_t *patches_dir_used = given_env(L"BB_PATCHES_DIR") ? given_env(L"BB_PATCHES_DIR") : patches_dir;
     const wchar_t *patches_config_used = given_env(L"BB_PATCHES_CONFIG") ? given_env(L"BB_PATCHES_CONFIG") : patches_config;
     const wchar_t *patch_args[] = {L"--patches-dir", patches_dir_used, L"--patches-config", patches_config_used,
@@ -918,6 +925,10 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     }
     game_env(L"BB_MENU_TRACE", settings.menu_trace ? L"1" : NULL);
     game_env(L"BB_GAMEPAD", settings.gamepad[0] ? settings.gamepad : NULL);
+    {   /* The monitor the game opens on (gpu/shim/window.cpp ChooseDisplay): its number in SDL's order. */
+        wchar_t number[16]; _snwprintf(number, 16, L"%d", settings.monitor); number[15] = 0;
+        game_env(L"BB_DISPLAY", settings.monitor > 0 ? number : NULL);
+    }
     game_env(L"BB_USER_NAME", settings.player[0] ? settings.player : NULL); /* the PS4 user name the game shows */
     game_env(L"BB_LANGUAGE", language_ids[settings.language]); /* a BB_LANGUAGE set before the launcher (a .bat) wins */
     /* NHL 19: no online play (UFC 3's Join/Host is for its own server); the network mode without a
@@ -939,9 +950,9 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
      * those stay off. The game asks for flip rate 1 (30 Hz); its simulation follows the real
      * frame time, so flip rate 0 with a 480 Hz virtual vblank and the present thread's cap set
      * the rate. Z16+S8 shadow data uploaded from memory is kept as D16 (stencil dropped). */
-    /* PS4 Pro mode: the game renders its scene at 1080p instead of 900p (CMask reads are
-     * answered as uncompressed by the runtime). */
-    game_env(L"BB_NEO", settings.neo || experiment ? L"1" : L"0"); /* 2K / 4K: always Pro (its 4K VideoOut) */
+    /* 1080p is the PS4 Pro's scene size (CMask reads are answered as uncompressed by the runtime). The
+     * 1440p / 4K patch replaces both of the game's sizes, so it needs no Pro mode. */
+    game_env(L"BB_NEO", settings.resolution == 1 ? L"1" : L"0");
     /* NHL 19 (tested with scripts/run-msys2.sh): precise readbacks (2) with the linear readbacks
      * draw the players (black without the linear ones); bearded faces need 2 (a streak to the skates
      * with 1), and with the red-zone fix the jerseys are calmer with 2 than with 1. */
@@ -978,32 +989,29 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
 #endif
     game_env(L"BB_FPS_LIMIT", fps_limits[settings.fps_mode]);
     game_env(L"BB_PRESENT_MODE", present_modes[settings.present_mode]);
-    game_env(L"BB_INTERNAL_WIDTH", resolution_w[settings.resolution]);
-    game_env(L"BB_INTERNAL_HEIGHT", resolution_h[settings.resolution]);
-    game_env(L"BB_WINDOW_SIZE", display_sizes[settings.display]);
+    game_env(L"BB_INTERNAL_WIDTH", L"1920"); /* the TV the game sees, at every size */
+    game_env(L"BB_INTERNAL_HEIGHT", L"1080");
+    /* "Same as the game": 1080p (its output at 900p and 1080p), or the patched size. */
+    game_env(L"BB_WINDOW_SIZE", settings.display ? display_sizes[settings.display] : patched_size ? resolution_names[settings.resolution] : NULL);
     {
         wchar_t clip[PATHW]; join(clip, PATHW, root, L"share\\skip_movie.mkv");
         game_env(L"BB_SKIP_MOVIES", L"0"); /* NHL 19: its own videos (the clip is UFC 3's) */
         game_env(L"BB_SKIP_MOVIE_FILE", clip);
     }
     game_env(L"BB_FSR1", settings.upscaler == 1 ? L"1" : L"0");
-    game_env(L"BB_UPSCALER", settings.upscaler == 2 ? L"fsr3" : L"off");
     game_env(L"BB_RCAS", settings.sharpness ? L"1" : L"0");
     game_env(L"BB_RCAS_ATTENUATION", sharpness_attenuation[settings.sharpness]);
     SetEnvironmentVariableW(L"BB_UFFD", L"0");            /* Linux only */
     SetEnvironmentVariableW(L"BB_GUEST_IN_PLACE", L"0");  /* dma-buf memory model: Linux only */
     /* env_or keeps 8 values at a time: two lines. */
-    logw(L"NHL 20: output %lsx%ls, frame limit %ls (0: none), present mode %ls, fullscreen %ls\n",
-         env_or(L"BB_INTERNAL_WIDTH", L"?"), env_or(L"BB_INTERNAL_HEIGHT", L"?"), env_or(L"BB_FPS_LIMIT", L"?"),
+    logw(L"NHL 20: game resolution %ls, frame limit %ls (0: none), present mode %ls, fullscreen %ls\n",
+         resolution_names[settings.resolution], env_or(L"BB_FPS_LIMIT", L"?"),
          env_or(L"BB_PRESENT_MODE", L"?"), env_or(L"BB_FULLSCREEN", L"0"));
     logw(L"NHL 20: player name \"%ls\", language %ls (BB_LANGUAGE)\n", env_or(L"BB_USER_NAME", L"Player 1"), env_or(L"BB_LANGUAGE", L"1"));
     {
         const wchar_t *server = env_or(L"BB_ONLINE_SERVER", L"");
         if (server[0]) logw(L"NHL 20: online server %ls (BB_ONLINE_SERVER)\n", server); else logw(L"NHL 20: offline (no BB_ONLINE_SERVER)\n");
     }
-    if (experiment)
-        logw(L"4K/2K experimental: in game choose VIDEO -> Favor Resolution (the scene grows only with it). %ls scene, PS4 Pro %ls, "
-             L"patches %ls\n", resolution_names[settings.resolution], env_or(L"BB_NEO", L"?"), patches_dir_used);
     logw(L"NHL 20: window %ls, FSR 1.0 %ls, RCAS %ls (attenuation %ls), readbacks %ls (2 = precise)\n",
          env_or(L"BB_WINDOW_SIZE", L"= output"), env_or(L"BB_FSR1", L"0"), env_or(L"BB_RCAS", L"?"), env_or(L"BB_RCAS_ATTENUATION", L"?"), env_or(L"BB_READBACKS", L"?"));
     if (settings.clear_cache || !wcscmp(env_or(L"BB_CLEAR_SHADER_CACHE", L"0"), L"1")) {
@@ -1226,7 +1234,7 @@ static void add_to_steam(void) {
 }
 
 /* ---- the window ---- */
-enum { ID_GAME = 100, ID_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
+enum { ID_GAME = 100, ID_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
        ID_PLAY, ID_STOP, ID_STEAM, ID_LOGS, ID_DATA, ID_LOG, ID_LAST };
 static HWND controls[ID_LAST - 100];
 static int running;
@@ -1701,14 +1709,7 @@ static void online_controls(void) {
     EnableWindow(control(ID_HOSTSCAN), !running && mode == ONLINE_HOST);
     EnableWindow(control(ID_COPYHOST), mode == ONLINE_HOST);
 }
-/* 2K / 4K run in PS4 Pro mode: the box shows it on and locked; the user's own choice (neo_user)
- * comes back with 720p / 1080p and is what sacredfire.ini keeps. */
-static int neo_user;
 static void video_controls(void) {
-    const int r = clampi((int)SendMessageW(control(ID_RESOLUTION), CB_GETCURSEL, 0, 0), COUNT(resolution_names));
-    const int forced = resolution_experiment[r] != NULL;
-    set_checked(ID_NEO, forced || neo_user);
-    EnableWindow(control(ID_NEO), !running && !forced);
     set_checked(ID_SKIPMOVIES, 0); EnableWindow(control(ID_SKIPMOVIES), FALSE); /* NHL 19: UFC 3's clip */
 }
 static void fill_host_addresses(void) {
@@ -1752,7 +1753,7 @@ static void read_controls(void) {
     address_token(host, settings.host_address, COUNT(settings.host_address));
     int sel = (int)SendMessageW(control(ID_GAMEPAD), CB_GETCURSEL, 0, 0);
     if (sel > 0 && sel <= gamepad_count) wcsncpy(settings.gamepad, gamepads[sel - 1].guid, 127); else settings.gamepad[0] = 0;
-    settings.fullscreen = checked(ID_FULLSCREEN); settings.neo = neo_user; settings.skip_movies = checked(ID_SKIPMOVIES); settings.clear_cache = checked(ID_CLEAR);
+    settings.fullscreen = checked(ID_FULLSCREEN); settings.skip_movies = checked(ID_SKIPMOVIES); settings.clear_cache = checked(ID_CLEAR);
     settings.validation = checked(ID_VALIDATION); settings.frame_stats = checked(ID_STATS); settings.menu_trace = checked(ID_TRACE);
     settings.resolution = clampi((int)SendMessageW(control(ID_RESOLUTION), CB_GETCURSEL, 0, 0), COUNT(resolution_names));
     settings.fps_mode = clampi((int)SendMessageW(control(ID_FPS), CB_GETCURSEL, 0, 0), COUNT(fps_names));
@@ -1890,7 +1891,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         const int id = LOWORD(wparam), code = HIWORD(wparam);
         /* Owner-drawn check boxes toggle themselves (a quick second click arrives as a double click). */
         if (id >= 100 && id < ID_LAST && is_check[id - 100]) {
-            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) { set_checked(id, !checked(id)); if (id == ID_NEO) neo_user = checked(id); }
+            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) set_checked(id, !checked(id));
             return 0;
         }
         if (code == BN_DOUBLECLICKED) return 0;
@@ -2110,10 +2111,10 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
         SendMessageW(control(video_rows[i].id), CB_SETDROPPEDWIDTH, (WPARAM)sx(330), 0);
     }
     y += 4;
-    checkbox(L"Fullscreen", 470, y, 190, ID_FULLSCREEN); checkbox(L"PS4 Pro mode (sharper)", 672, y, 200, ID_NEO); y += 26;
+    checkbox(L"Fullscreen", 470, y, 190, ID_FULLSCREEN); y += 26;
     checkbox(L"Show the FPS counter", 470, y, 190, ID_SHOWFPS); checkbox(L"Skip the intro videos", 672, y, 200, ID_SKIPMOVIES); y += 30;
-    note(L"2K / 4K (experimental): PS4 Pro with a 4K output; in game choose VIDEO \x2192 Favor Resolution. "
-         L"720p / 1080p on a large screen: Display resolution with Upscaling = AMD FSR 1.0.", 470, y, 402, 50);
+    note(L"1600x900 is the PS4's size. 2560x1440 and 3840x2160 need a strong graphics card and about 4 GB more memory. "
+         L"Otherwise, on a large screen: Upscaling = AMD FSR 1.0.", 470, y, 402, 50);
     /* ADVANCED */
     y = 476 + 40;
     checkbox(L"Clear the shader cache at start", 470, y, 210, ID_CLEAR); checkbox(L"Frame statistics", 692, y, 180, ID_STATS); y += 28;
@@ -2152,8 +2153,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
             SendMessageW(control(combos[c].id), CB_SETCURSEL, combos[c].selected, 0);
         }
     }
-    neo_user = settings.neo;
-    set_checked(ID_SHOWFPS, settings.show_fps); set_checked(ID_FULLSCREEN, settings.fullscreen); set_checked(ID_NEO, settings.neo); set_checked(ID_SKIPMOVIES, settings.skip_movies); set_checked(ID_CLEAR, settings.clear_cache);
+    set_checked(ID_SHOWFPS, settings.show_fps); set_checked(ID_FULLSCREEN, settings.fullscreen); set_checked(ID_SKIPMOVIES, settings.skip_movies); set_checked(ID_CLEAR, settings.clear_cache);
     set_checked(ID_STATS, settings.frame_stats); set_checked(ID_VALIDATION, settings.validation); set_checked(ID_TRACE, settings.menu_trace);
     gamepads_refresh(); fill_gamepads(); fill_host_addresses();
     set_running(0);
@@ -2175,6 +2175,27 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     return 0;
 }
 
+/* The new launcher, bin\<this program's name>Launcher.exe. 0: it isn't there, couldn't be started or stopped
+ * at once with an error (a missing DLL, no window), and the caller shows its own window. */
+static int new_launcher(void) {
+    wchar_t self[PATHW], exe[PATHW], command[PATHW + 2];
+    const DWORD length = GetModuleFileNameW(NULL, self, PATHW);
+    wchar_t *name = wcsrchr(self, L'\\'), *dot = wcsrchr(self, L'.');
+    if (!length || length >= PATHW || !name || !dot || dot < name) return 0;
+    *dot = 0;
+    if (_snwprintf(exe, PATHW, L"%ls\\bin\\%lsLauncher.exe", root, name + 1) < 0) return 0;
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (_snwprintf(command, PATHW + 2, L"\"%ls\"", exe) < 0) return 0;
+    STARTUPINFOW si = {.cb = sizeof(si)};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, 0, NULL, root, &si, &pi)) return 0;
+    AllowSetForegroundWindow(pi.dwProcessId);
+    DWORD code = 0;
+    const int failed = WaitForSingleObject(pi.hProcess, 3000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && code != 0;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return !failed;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
     (void)previous; (void)command_line; (void)show;
     /* Started from a console (cmd, a script): its output stays there as well. */
@@ -2188,7 +2209,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     { wchar_t *slash = wcsrchr(root, L'\\'); if (slash) *slash = 0; }
     SetCurrentDirectoryW(root);
     int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    int first = 1, play_now = 0;
+    int first = 1, play_now = 0, steam_only = 0, classic = argc > 1;
     if (argc >= 3 && !wcscmp(argv[1], L"--after")) { /* an in-game restart waits for the previous game process (its GPU device) */
         HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(argv[2], NULL, 10));
         if (old) { WaitForSingleObject(old, 30000); CloseHandle(old); }
@@ -2199,14 +2220,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     for (int i = first; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--game") && i + 1 < argc) game_argument = argv[++i];
         else if (!wcscmp(argv[i], L"--play")) play_now = 1;
+        else if (!wcscmp(argv[i], L"--classic")) { /* any argument means this window */ }
+        else if (!wcscmp(argv[i], L"--offline")) { /* always is */ }
+        else if (!wcscmp(argv[i], L"--add-to-steam")) steam_only = 1;
         else if (!wcscmp(argv[i], L"--check-host") && i + 1 < argc) check_host = argv[++i];
         else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"-h")) {
-            logw(L"SacredFire.exe [--play] [--game <folder>] [game options]\n"
-                 L"  Without --play: the launcher window. --play starts the game with the saved settings.\n"
+            logw(L"SacredFire.exe [--play] [--classic] [--game <folder>] [game options]\n"
+                 L"  Without arguments: the launcher. --classic: the old launcher window. --play starts the game with the saved settings.\n"
                  L"  BB_DATA_DIR, BB_GAME_DIR, BB_LOG_DIR, BB_TIMEOUT and the other variables of run.sh apply.\n");
             return 0;
         } else if (extra_count < 64) extra[extra_count++] = argv[i];
     }
+    if (!classic && new_launcher()) return 0;
     const wchar_t *data_env = env_or(L"BB_DATA_DIR", NULL);
     if (data_env) { if (!GetFullPathNameW(data_env, PATHW, data, NULL)) { fail(L"BB_DATA_DIR is not a usable path"); return 2; } }
 #ifdef UFC3_DIAGNOSTIC_PACKAGE
@@ -2224,6 +2249,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     join(caps_exe, PATHW, root, L"bin\\bb-gpu-capabilities.exe");
     settings_load();
     patches_load();
+    if (steam_only) { add_to_steam(); return 0; }
     if (check_host) {
         open_log_file(L"host-check.log");
         uint32_t ip; wchar_t message[1024];
@@ -2234,8 +2260,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if (log_file) fclose(log_file);
         return result;
     }
-    if (game_argument) { wcsncpy(settings.game, game_argument, PATHW - 1); settings.game[PATHW - 1] = 0; }
-    else if (env_or(L"BB_GAME_DIR", NULL)) { wcsncpy(settings.game, env_or(L"BB_GAME_DIR", L""), PATHW - 1); settings.game[PATHW - 1] = 0; }
+    /* Another game folder given: the saved update folder belongs to the saved game folder. */
+    if (game_argument) { wcsncpy(settings.game, game_argument, PATHW - 1); settings.game[PATHW - 1] = 0; settings.update[0] = 0; }
+    else if (env_or(L"BB_GAME_DIR", NULL)) { wcsncpy(settings.game, env_or(L"BB_GAME_DIR", L""), PATHW - 1); settings.game[PATHW - 1] = 0; settings.update[0] = 0; }
     if (play_now) {
         open_log_file(NULL);
         if (!settings.game[0]) { fail(L"No game folder: start the launcher once to choose it, or use --game <folder>."); return 2; }

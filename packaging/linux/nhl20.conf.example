@@ -11,8 +11,6 @@ BB_PRESENT_MODE=
 BB_WINDOW_SIZE=
 # Upscaling with AMD FSR 1.0 (1 on) and RCAS sharpening (1 on; attenuation 200 sharp .. 2000 soft)
 BB_FSR1=0
-# or AMD FSR 3.1 (experimental): fsr3, with BB_FSR1=0. Empty: off
-BB_UPSCALER=
 BB_RCAS=0
 BB_RCAS_ATTENUATION=500
 # The player name the game shows (16 ASCII characters)

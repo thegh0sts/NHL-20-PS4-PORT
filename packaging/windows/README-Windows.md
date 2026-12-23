@@ -19,17 +19,26 @@ This is an early test build: expect bugs, and back up your saves.
 ## Starting
 
 1. Unzip the archive into a folder of its own, outside OneDrive (e.g. `C:\Games\NHL20Native`).
-2. Run **`NHL20.exe`**, pick the `CUSA15439` folder with **Browse...**, press **Play**.
+2. Run **`NHL20.exe`**, choose the `CUSA15439` folder, press **Play**.
 3. The first start prepares the game (a minute or so), and the first matches build the shader
    cache, so the first load into a match can sit on a black screen for a minute or two.
 
 Settings, saves and the shader cache live in `%LOCALAPPDATA%\NHL20Native`.
+
+**Game resolution** (Settings > Graphics) is what the game itself draws: 900p (the PS4's size), 1080p
+(the PS4 Pro's), 1440p or 4K. 1440p and 4K need a strong graphics card and about 4 GB more memory; if
+the game stutters or doesn't start, choose a smaller size.
+
+To change controller buttons and keys, choose **Open the old launcher** in the menu beside Play.
 
 ## In game
 
 - **Insert**, or **L3+R3** on a controller: the overlay, to change settings while you play
 - **Hold ○ (B on Xbox) for 2 seconds** on any screen: "Quit NHL 20?" — ✕ / A (or Enter) quits,
   ○ / B (or Esc) goes back to the game. A short press of ○ still goes back a screen as usual
+
+- **A panel at the bottom of the picture in matches?** In the game: Settings > Calibration > Score
+  Clock Calibration. Press down until the yellow bar is gone, then confirm
 
 ## Online
 

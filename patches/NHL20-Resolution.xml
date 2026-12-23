@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NHL 20 (CUSA15439 v1.20) at native 1440p and 4K, after Kravickas's NHL 19 patch "Resolution 2560x1440 / 3840x2160"
+  (github.com/Kravickas/ps4_cheats): NHL 20 has the same two places, compiled differently (found with
+  tools/find_render_size.py, 2026-12-23). The launcher's Game resolution turns one on (BB_RENDER, scripts/patches.py).
+  Addresses are eboot vaddr + 0x400000.
+
+  0x2E4ED53: the game picks 1600x900 (PS4) or 1920x1080 (PS4 Pro) from a table for four picture sizes in the
+  object at r13 (+0x38..+0x57), and leaves the size in eax / ecx and the output's in esi / edx. Replaced:
+    mov esi,W; mov edx,H; mov eax,esi; mov ecx,edx; the four sizes stored one number at a time; jmp to 0x2E4EDA3,
+    where the output's width (+0x58) becomes W too.
+  The 32 bytes this leaves free, at 0x2E4ED83, hold the code for the second place:
+  0x4E703A: the end of the function that reads a size such as "2260M" from the game's memory settings. Sizes of
+  1 GiB and more are doubled for the larger pictures (the video memory, 2260M), except 2319M (0x90F00000), the
+  game's main memory. It therefore needs more direct memory: BB_DMEM_MB=9216.
+  Relocate="false": the jumps are relative, so the patch only goes where the signatures match.
+-->
+<Patch>
+  <TitleID>
+    <ID>CUSA15439</ID>
+  </TitleID>
+  <Metadata Name="Resolution 2560x1440" AppVer="01.20" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x2E4ED53" Relocate="false"
+            Signature="31 C0 45 85 F6 C5 F8 10 0D ?? ?? ?? ?? BE 80 07 00 00 BA 38 04 00 00 0F
+                       94 C0 C5 F9 6E C0 C5 F9 70 C0 00 C5 F9 72 F0 1F C4 E3 71 4A 05 ?? ?? ??
+                       ?? 00 C4 E3 79 17 C1 01 C4 E3 79 17 C0 02 C4 E3 79 04 C8 E6 C4 E3 7D 18
+                       C9 01 C4 C1 7C 11 4D 38 41 C7 45 58 80 07 00 00"
+            Value="BE000A0000BAA005000089F089D1418975384189553C4189754041895544418975484189554C4189755041895554EB203D00000040720A3D0000F09074034801C0498B0E483B4DE0E9A18269FD90909041C74558000A0000"/>
+      <Line Type="bytes" Address="0x4E703A" Relocate="false" Signature="49 8B 0E 48 3B 4D E0" Value="E9447D96029090"/>
+    </PatchList>
+  </Metadata>
+  <Metadata Name="Resolution 3840x2160" AppVer="01.20" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x2E4ED53" Relocate="false"
+            Signature="31 C0 45 85 F6 C5 F8 10 0D ?? ?? ?? ?? BE 80 07 00 00 BA 38 04 00 00 0F
+                       94 C0 C5 F9 6E C0 C5 F9 70 C0 00 C5 F9 72 F0 1F C4 E3 71 4A 05 ?? ?? ??
+                       ?? 00 C4 E3 79 17 C1 01 C4 E3 79 17 C0 02 C4 E3 79 04 C8 E6 C4 E3 7D 18
+                       C9 01 C4 C1 7C 11 4D 38 41 C7 45 58 80 07 00 00"
+            Value="BE000F0000BA7008000089F089D1418975384189553C4189754041895544418975484189554C4189755041895554EB203D00000040720A3D0000F09074034801C0498B0E483B4DE0E9A18269FD90909041C74558000F0000"/>
+      <Line Type="bytes" Address="0x4E703A" Relocate="false" Signature="49 8B 0E 48 3B 4D E0" Value="E9447D96029090"/>
+    </PatchList>
+  </Metadata>
+</Patch>

@@ -87,6 +87,15 @@ fi
 
 mkdir -p "$root/bin"
 cp "$build/sacredfire-game.exe" "$build/SacredFire.exe" "$build/bb-gpu-capabilities.exe" "$root/bin/"
+# The new launcher window (launcher/imgui), which NHL20.exe opens. Optional, so a problem with it never
+# stops the game's build; without it NHL20.exe shows its older window.
+rm -f "$root/bin/nhl-launcher.exe"
+if ninja -C "$build" nhl-launcher > "$root/build-launcher-msys2.log" 2>&1; then
+    cp "$build/nhl-launcher.exe" "$root/bin/"
+else
+    grep -v '^\[' "$root/build-launcher-msys2.log" | tail -20 >&2
+    echo "build-msys2: warning: the new launcher (nhl-launcher.exe) didn't build; the game and NHL20.exe are fine (log: $root/build-launcher-msys2.log)" >&2
+fi
 # The MSYS2 DLLs the programs need, next to them (not the ones that come with Windows).
 for exe in "$root"/bin/*.exe; do
     ldd "$exe" | awk '$2 == "=>" && $3 ~ /^\// {print $3}'
@@ -96,4 +105,4 @@ done | { grep -viE '^/c/windows/' || true; } | sort -u | while read -r dll; do
     cp -u "$dll" "$root/bin/"
 done
 printf '%s\n' "$version" > "$root/bin/VERSION"
-echo "build-msys2: $root/bin: sacredfire-game.exe, SacredFire.exe, bb-gpu-capabilities.exe + $(ls "$root"/bin/*.dll 2>/dev/null | wc -l) DLLs ($version)"
+echo "build-msys2: $root/bin: sacredfire-game.exe, SacredFire.exe, bb-gpu-capabilities.exe$([[ -f $root/bin/nhl-launcher.exe ]] && echo ", nhl-launcher.exe") + $(ls "$root"/bin/*.dll 2>/dev/null | wc -l) DLLs ($version)"
