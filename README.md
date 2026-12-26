@@ -59,7 +59,7 @@ crowd drawn correctly. Everything else is still to be checked.
 - **Native 1440p and 4K**: the game itself draws the bigger picture, menus included. This needs a
   strong graphics card with more than 4 GB of memory, and about 4 GB more PC memory. 900p (the PS4's size) is the default, and 1080p is
   the PS4 Pro's
-- **In-game overlay** (Insert, or L3+R3 on a controller) to change settings while you play
+- **In-game overlay** (Insert, or hold L3+R3 for a second on a controller) to change settings while you play
 - **FPS overlay** with frame time and its graph, the clock, graphics memory, processor load, and the
   picture's size with what scales it. Turn it off, or set how solid its box is, in either menu
 - **Hold ○ for 2 seconds** on any screen to quit: "Quit NHL 20?", ✕ yes, ○ no
@@ -216,7 +216,11 @@ can be changed for one run by putting it in front of the command, for example
 | Variable | Default | Effect |
 |---|---|---|
 | `BB_READBACKS` / `BB_READBACK_LINEAR` | 2 / 1 | Reads of GPU-written memory. In NHL 19, 1 leaves a streak from bearded players' chins, and without the linear ones the players and rink render black |
-| `BB_WRITE_WINDOW` / `BB_WRITE_STEP` | 0 / 0 | UFC 3's write handling. In NHL 19, on makes the jerseys shake |
+| `BB_WRITE_WINDOW` | 0 | UFC 3's write windows. In NHL 19, on makes the jerseys shake |
+| `BB_READ_STEP` | 1 | The game's reads next to the GPU's data run without waiting for the GPU. 0 for comparison |
+| `BB_WRITE_STEP` | 0 | The same for writes. Faster, but the jerseys jitter in team select |
+| `BB_HONEST_LABELS` | 1 | The game hears that GPU work is done only once it is. Keep it on with `BB_READ_STEP` |
+| `BB_RING_REUSE` / `BB_READBACK_PREWAIT` | on | Reuse of equal draw data; the thread that needs GPU data waits for it. `0` turns them off |
 | `BB_PREUPLOAD` | 1 | Background upload of rewritten memory to the GPU |
 | `BB_FLIP_RATE` | 0 | 0: 60 FPS throughout. `-1`: the game's own choice (30 FPS in matches, as on a PS4) |
 | `BB_ONLINE_SERVER` | 127.0.0.1 | The network mode without a server. Empty (`BB_ONLINE_SERVER=`) turns it off |
@@ -267,6 +271,13 @@ Please don't attach game files or anything from the `out` folder other than `run
 from the game and can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.1.6 (2026-12-26)
+
+- Two crash fixes from NHL 21: "Device lost" from lighting effects that ran too long, and one when
+  opening a menu after a long session
+- Less waiting for the graphics card and less graphics memory traffic (from NHL 19 and NHL 21)
+- The in-game menu opens by **holding** L3+R3 for a second, so not by accident during play
 
 ### v0.1.5 (2026-12-23)
 

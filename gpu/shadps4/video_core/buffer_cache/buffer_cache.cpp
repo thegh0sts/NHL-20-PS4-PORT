@@ -329,6 +329,36 @@ u64 WriteStepMaxGpuBytes() {
     return max_bytes;
 }
 std::atomic<u64> stepped_write_faults{0}, stepped_write_uploads{0}, stepped_write_conflicts{0};
+// NHL 19 (BB_WRITE_STEP_SITES="2996436,299643b"): guest instructions (offsets in the image, hex)
+// whose stores, decoded and touching none of the GPU's bytes, are stepped on pages past
+// BB_WRITE_STEP_MAX_BYTES too, up to 64 a page per submission. NHL 19 lists its per-frame
+// record loop (0x29962f0), with BB_HONEST_LABELS=1 and BB_COPY_BESIDE_GPU=0: without honest
+// fences, or with the copies, the team select's jerseys jittered (2026-12-09). Raising the limit
+// for every site jittered too.
+bool WriteStepSite(u64 site) {
+    static const std::vector<u64> sites = [] {
+        std::vector<u64> list;
+        if (const char* env = std::getenv("BB_WRITE_STEP_SITES")) {
+            for (const char* at = env; *at;) {
+                char* end = nullptr;
+                const u64 value = std::strtoull(at, &end, 16);
+                if (end == at) {
+                    ++at;
+                    continue;
+                }
+                if (value) {
+                    list.push_back(value);
+                }
+                at = end;
+            }
+            std::printf("GPU: %zu guest store sites stepped beside any number of GPU bytes "
+                        "(BB_WRITE_STEP_SITES)\n", list.size());
+        }
+        return list;
+    }();
+    return site && std::find(sites.begin(), sites.end(), site) != sites.end();
+}
+std::atomic<u64> step_site_faults{0};
 // ufc3: why GPU-page write faults were not stepped (frame stats "Stepped writes").
 std::atomic<u64> step_no_host{0}, step_no_near{0}, step_no_big{0}, step_no_burst{0}, step_no_other{0};
 std::atomic<u64> window_opens{0};
@@ -362,6 +392,21 @@ bool ReadbackInOrder() {
 std::mutex keep_gpu_mutex;
 RangeSet keep_gpu_bytes;
 std::atomic<u64> skipped_write_downloads{0};
+
+// NHL 19 (BB_READBACK_PREWAIT, default on; 0 turns it off): a readback a guest thread asks for
+// ran on the GPU command thread and waited there for the GPU to finish the work that wrote the
+// bytes (~6 ms for the 4-byte value the game reads ~40 times a second in matches: a quarter of
+// that thread's time in the pre-game and replays, which are bound by it). The faulting thread
+// now does that wait itself first: the command thread only submits the work if it is still
+// being recorded, then decodes on while the GPU runs it; the readback then finds the work done.
+bool ReadbackPrewaitEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_READBACK_PREWAIT");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+std::atomic<u64> prewaits{0}, prewait_flushes{0}, prewait_ns{0};
 
 enum class TwinRun { None, Unchanged, Changed };
 
@@ -541,6 +586,9 @@ bool Detail::ComputeGuestInPlace() {
     guest_in_place.compare_exchange_strong(expected, on ? 1 : 2, std::memory_order_relaxed);
     return guest_in_place.load(std::memory_order_relaxed) == 1;
 }
+
+/// bbport: draws whose shaders read guest memory by address (ReleaseIdleBlocks reports them).
+static std::atomic<u64> dma_draws{0};
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
@@ -769,7 +817,11 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
             return false;
         }
     }
-    if (near || gpu_bytes == 0 || gpu_bytes > WriteStepMaxGpuBytes()) {
+    // NHL 19 (BB_WRITE_STEP_SITES): listed sites' exact stores step past the page limit.
+    const bool listed_site = from_guest && exact_begin < exact_end && !near && gpu_bytes != 0 &&
+                             gpu_bytes > WriteStepMaxGpuBytes() &&
+                             WriteStepSite(PageManager::CurrentFaultSite());
+    if (near || gpu_bytes == 0 || (gpu_bytes > WriteStepMaxGpuBytes() && !listed_site)) {
         (near ? step_no_near : gpu_bytes == 0 ? step_no_other : step_no_big)
             .fetch_add(1, std::memory_order_relaxed);
         why = near ? 2 : gpu_bytes == 0 ? 3 : 1;
@@ -784,7 +836,7 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
     if (burst.first != tick) {
         burst = {tick, 0};
     }
-    if (burst.second >= 8) {
+    if (burst.second >= (listed_site ? 64u : 8u)) {
         if (windows) {
             if (window_range_ok) {
                 window_opens.fetch_add(1, std::memory_order_relaxed);
@@ -801,6 +853,9 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
     }
     ++burst.second;
     stepped_write_faults.fetch_add(1, std::memory_order_relaxed);
+    if (listed_site) {
+        step_site_faults.fetch_add(1, std::memory_order_relaxed);
+    }
     note_exact();
     return true;
 }
@@ -1021,6 +1076,49 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             memory_tracker->MarkRegionAsCpuModified(device_addr, size);
         }
     };
+    // NHL 19 (BB_READBACK_PREWAIT): this thread waits for the GPU, not the command thread.
+    if (!assume_locks && !Vulkan::DrawPipe::OnStageB() && !TwinsEnabled() &&
+        ReadbackPrewaitEnabled()) {
+        // The bytes the readback will download: the faulting pages for a write, the 512 KiB
+        // window for a read (as flush_request; a wider range only waits longer here).
+        const VAddr from = is_write ? Common::AlignDown(device_addr, TRACKER_BYTES_PER_PAGE)
+                                    : Common::AlignDown(device_addr, 512_KB);
+        const VAddr to = is_write ? Common::AlignUp(device_addr + size, TRACKER_BYTES_PER_PAGE)
+                                  : std::max<VAddr>(from + 512_KB, device_addr + size);
+        boost::container::small_vector<std::pair<VAddr, VAddr>, 8> runs;
+        {
+            std::shared_lock rl{gpu_ranges_mutex};
+            gpu_modified_ranges.ForEachInRange(from, to - from,
+                                               [&](VAddr a, VAddr b) { runs.emplace_back(a, b); });
+        }
+        u64 tick = 0;
+        for (const auto& [a, b] : runs) {
+            tick = std::max(tick, WriteTicks().Newest(a, b - a));
+        }
+        if (tick != 0 && !scheduler.IsFree(tick)) {
+            const auto start = std::chrono::steady_clock::now();
+            if (tick >= scheduler.CurrentTick()) {
+                // Still being recorded: the draw recording thread submits it as an ordered task
+                // after the draws already handed to it (no drain of the command thread, which
+                // goes on decoding). Those draws' writes are noted by then: the tick again.
+                WaitWatch::Scope wait{"the draw recording thread submitting work for a readback"};
+                liverpool->SendInOrderCommand([this] { scheduler.Flush(); });
+                prewait_flushes.fetch_add(1, std::memory_order_relaxed);
+                for (const auto& [a, b] : runs) {
+                    tick = std::max(tick, WriteTicks().Newest(a, b - a));
+                }
+            }
+            if (tick < scheduler.CurrentTick()) {
+                WaitWatch::Scope wait{"the GPU work a readback downloads (faulting thread)"};
+                scheduler.GetWorkSemaphore()->Wait(tick);
+            }
+            prewaits.fetch_add(1, std::memory_order_relaxed);
+            prewait_ns.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - start)
+                                         .count()),
+                                 std::memory_order_relaxed);
+        }
+    }
     // bbport: stage B of the draw pipe runs packets for the command processor (an EOP's image
     // downloads under BB_GUEST_IN_PLACE invalidate here), while the command processor may be
     // draining the pipe: sending the request to it would deadlock, so it runs in place.
@@ -1570,6 +1668,7 @@ void BufferCache::ProcessFaultBuffer() {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+    dma_draws.fetch_add(1, std::memory_order_relaxed);
     for (const auto& range : resident_ranges) {
         const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
         const VAddr device_addr = range.start << block_shift;
@@ -1887,10 +1986,14 @@ void BufferCache::EvictVramBlock(u64 block) {
 
 void BufferCache::ProcessIdleBlocks() {
     const u32 now = BbStats::coarse_second.load(std::memory_order_relaxed);
-    if (now == idle_scan_second || !GuestInPlace() || VramIdleSeconds() == 0) {
+    if (now == idle_scan_second || VramIdleSeconds() == 0) {
         return;
     }
     idle_scan_second = now;
+    if (!GuestInPlace()) {
+        ReleaseIdleBlocks(now);
+        return;
+    }
     // Blocks in VRAM whose 2 MiB were not bound for the idle time go back in place
     // (ProcessDemotions: only blocks of the game's direct memory without GPU-written data).
     const u64 tick = scheduler.CurrentTick();
@@ -1939,6 +2042,99 @@ void BufferCache::ProcessIdleBlocks() {
             }
         }
     }
+    FreeEmptyChunks(now);
+}
+
+void BufferCache::ReleaseIdleBlocks(u32 now) {
+    static const int mode = [] {
+        const char* env = std::getenv("BB_VRAM_RELEASE");
+        const int value = env ? std::atoi(env) : 0;
+        if (value != 0) {
+            std::printf("Guest blocks: unused for %u s, they leave VRAM %s (BB_VRAM_RELEASE=%d)\n",
+                        VramIdleSeconds(), value == 1 ? "when it is over 70 % full" : "always", value);
+        }
+        return value;
+    }();
+    static u32 last_report = 0;
+    static u64 released_bytes = 0;
+    const bool report = BbStats::enabled && now - last_report >= 60;
+    const u64 used = BbStats::gc_used_bytes.load(std::memory_order_relaxed);
+    const bool wanted = mode == 2 || (mode == 1 && used >= BbStats::gc_trigger_bytes.load(std::memory_order_relaxed));
+    if (!report && !wanted) {
+        if (mode != 0) {
+            FreeEmptyChunks(now);
+        }
+        return;
+    }
+    // Data only the GPU has would be lost: such blocks stay.
+    const auto gpu_written = [&](u64 block) {
+        const VAddr address = block << block_shift;
+        return IsRegionGpuModified(address, block_size) || GpuRangesIntersect(address, block_size);
+    };
+    const auto idle_for = [&](u64 block) { return now - group_use[(block << block_shift) >> USE_GROUP_BITS]; };
+    // With 128 MiB of free slots the emptiest chunk is emptied sooner (5 s), so that it can go.
+    VkDeviceMemory sparsest = VK_NULL_HANDLE;
+    if (wanted && free_slot_count * block_size >= 128_MB) {
+        u64 least = ~u64{0};
+        for (const auto& [chunk_memory, chunk] : residency_chunks) {
+            if (chunk_memory != static_cast<VkDeviceMemory>(residency_memory) && chunk.used != 0 && chunk.used < least) {
+                least = chunk.used;
+                sparsest = chunk_memory;
+            }
+        }
+    }
+    constexpr u64 MostPerSecond = 64_MB;
+    u64 total = 0, idle = 0, idle_written = 0;
+    std::vector<u64> leaving;
+    for (const auto& range : resident_ranges) {
+        const VkDeviceMemory chunk_memory = static_cast<VkDeviceMemory>(range.memory);
+        if (!residency_chunks.contains(chunk_memory)) {
+            continue;
+        }
+        for (u64 block = range.start; block < range.end; ++block) {
+            ++total;
+            const u32 seconds = idle_for(block);
+            const bool is_idle = seconds >= VramIdleSeconds();
+            if (!is_idle && !(chunk_memory == sparsest && seconds >= 5)) {
+                continue;
+            }
+            const bool written = gpu_written(block);
+            idle += is_idle;
+            idle_written += is_idle && written;
+            if (wanted && !written && leaving.size() * block_size < MostPerSecond) {
+                leaving.push_back(block);
+            }
+        }
+    }
+    // Shaders that read guest memory by address find it in the page table: without an entry they ask for
+    // the block (FaultManager) as for one never used, instead of reading an unbound one.
+    for (std::size_t i = 0; i < leaving.size();) {
+        std::size_t end = i + 1;
+        while (end < leaving.size() && leaving[end] == leaving[end - 1] + 1) {
+            ++end;
+        }
+        runtime.FillBuffer(bda_pagetable_buffer.get(), leaving[i] * sizeof(vk::DeviceAddress),
+                           (end - i) * sizeof(vk::DeviceAddress), 0u);
+        i = end;
+    }
+    for (const u64 block : leaving) {
+        EvictVramBlock(block);
+    }
+    released_bytes += leaving.size() * block_size;
+    if (report) {
+        last_report = now;
+        std::printf("Guest blocks: %llu MiB in VRAM, %llu MiB of them unused for %u s (%llu MiB written by the GPU, "
+                    "they stay); %llu MiB released so far, %llu draws read memory by address\n",
+                    (unsigned long long)(total * block_size >> 20), (unsigned long long)(idle * block_size >> 20),
+                    VramIdleSeconds(), (unsigned long long)(idle_written * block_size >> 20),
+                    (unsigned long long)(released_bytes >> 20), (unsigned long long)dma_draws.load(std::memory_order_relaxed));
+    }
+    if (mode != 0) {
+        FreeEmptyChunks(now);
+    }
+}
+
+void BufferCache::FreeEmptyChunks(u32 now) {
     // Chunks without blocks for 5 s, the rebinds away from them long done: back to the driver.
     for (auto it = residency_chunks.begin(); it != residency_chunks.end();) {
         const ResidencyChunk& chunk = it->second;
@@ -2495,13 +2691,18 @@ void BufferCache::ProcessLateWrites() {
     // ufc3 (BB_WRITE_STEP): the changed bytes of a single-stepped CPU write, in 4-byte words
     // (vkCmdUpdateBuffer). A word with GPU-owned bytes is not uploaded (the guest copy of the GPU
     // part is stale); such conflicts are counted (frame stats "stepped writes").
-    for (const auto& [addr, bytes] : stepped) {
+    for (auto& [addr, bytes] : stepped) {
         const u64 size = bytes.size();
         const u64 first = addr >> block_shift, last = (addr + size - 1) >> block_shift;
         if (((addr | size) & 3) != 0 || !resident_ranges.Contains(first, last + 1) ||
             in_place_blocks.Overlaps(first, last + 1)) {
             continue; // not in VRAM: the next upload of the page reads the guest's bytes
         }
+        // NHL 19: the words as the guest has them now, not as the step (or copy) left them. A
+        // later CPU write of the same words that reached VRAM first (a CPU-modified page's upload
+        // at a binding, before this packet's late writes ran) was put back to its older value,
+        // and the team select's jerseys jittered (stepped writes with copies beside GPU data).
+        runtime_memory_read_backing(addr, bytes.data(), size);
         const auto* arena = GetArena(first, last);
         for (u64 at = 0; at < size;) {
             u64 run = 0;
@@ -2838,6 +3039,23 @@ void BufferCache::Maintain() {
                         (unsigned long long)empty, (unsigned long long)payloads,
                         (unsigned long long)downloaded);
         }
+        // NHL 19 (BB_READBACK_PREWAIT): readbacks whose GPU wait ran on the faulting thread.
+        if (const u64 waits = prewaits.exchange(0, std::memory_order_relaxed)) {
+            std::printf("Readback waits on the faulting thread (5 s): %.1f/s, %.2f ms each, "
+                        "%.1f/s submitted early\n",
+                        waits / 5.0, double(prewait_ns.exchange(0)) / 1e6 / double(waits),
+                        prewait_flushes.exchange(0) / 5.0);
+        }
+        // NHL 19 (BB_READ_STEP): read faults beside GPU bytes run without a readback.
+        if (PageManager::ReadStepEnabled()) {
+            u64 stepped, over_gpu, undecoded;
+            PageManager::TakeReadStepCounts(stepped, over_gpu, undecoded);
+            if (stepped || over_gpu || undecoded) {
+                std::printf("Reads beside GPU data (5 s): %.1f/s stepped without a readback, "
+                            "%.1f/s over GPU bytes (readback), %.1f/s not decoded (readback)\n",
+                            stepped / 5.0, over_gpu / 5.0, undecoded / 5.0);
+            }
+        }
         const u64 faults = stepped_write_faults.exchange(0, std::memory_order_relaxed);
         // bbport (ufc3): count exact ranges that avoided the conservative GPU margin.
         const u64 near_copies = exact_near_copies.exchange(0);
@@ -2859,6 +3077,10 @@ void BufferCache::Maintain() {
                         step_no_host.exchange(0) / 5.0, step_no_near.exchange(0) / 5.0,
                         step_no_big.exchange(0) / 5.0, step_no_burst.exchange(0) / 5.0,
                         step_no_other.exchange(0) / 5.0);
+            if (const u64 listed = step_site_faults.exchange(0, std::memory_order_relaxed)) {
+                std::printf("Stepped writes of listed sites past the page limit "
+                            "(BB_WRITE_STEP_SITES): %.1f/s\n", listed / 5.0);
+            }
             if (const u64 opens = window_opens.exchange(0)) {
                 std::printf("Write windows: %.1f/s opened instead of a readback; CPU took over "
                             "%llu GPU bytes (%llu GPU bytes left GPU-owned beside them), readbacks "

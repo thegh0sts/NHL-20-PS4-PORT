@@ -68,11 +68,14 @@ if [[ $profile == nhl19 || $profile == nhl20 || $profile == nhl21 || $profile ==
     fi
     export BB_READBACKS=${BB_READBACKS:-2} BB_READBACK_LINEAR=${BB_READBACK_LINEAR:-1} BB_GPU_WRITE_TWINS=${BB_GPU_WRITE_TWINS:-0}
     if [[ $profile == nhl19 || $profile == nhl20 || $profile == nhl21 ]]; then
-        # NHL 19: write windows/stepped writes send the players' cloth vertices to the GPU while the
-        # game is still writing them (jerseys shake), so they are off. The background pre-upload stays
-        # on: without it the main menu's mode tiles are missing. Black models without the linear
-        # readbacks above.
+        # Write windows send the players' cloth vertices to the GPU while the game is still writing
+        # them (jerseys shake): off. The background pre-upload stays on: without it the main menu's
+        # mode tiles are missing. Black models without the linear readbacks above.
+        # As NHL 19 and NHL 21 v0.1.5: guest reads beside GPU data on the same page are single-stepped
+        # instead of waiting for a readback, with fences written once the GPU has done the work.
+        # Not the writes (BB_WRITE_STEP=1): in NHL 20 the jerseys jitter in team select (2026-12-26).
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-0}
+        export BB_READ_STEP=${BB_READ_STEP:-1} BB_HONEST_LABELS=${BB_HONEST_LABELS:-1}
     else
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-1} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
     fi

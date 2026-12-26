@@ -52,6 +52,9 @@
 #include "video_core/host_shaders/depth_to_r32ui_comp.h"
 #include <vk_mem_alloc.h>
 
+// bbport: reads guest memory through the backing view (no read fault on GPU-written pages).
+extern "C" void runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
+
 namespace Vulkan {
 
 namespace {
@@ -961,6 +964,32 @@ bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
     return packet != 0 && !draw_pipe->ReachedPacket(packet);
 }
 
+namespace {
+// NHL 19 (BB_SECTIONS): why stage A left a small read-only buffer to stage B (its stream path).
+enum RingSkip : u32 { SkipCopied, SkipLarge, SkipGpuModified, SkipPendingWrite, SkipRingFull,
+                      SkipHle, SkipKinds };
+std::array<std::atomic<u64>, SkipKinds> ring_skips{};
+std::atomic<u64> ring_reused{0};
+// NHL 19 (BB_RING_REUSE=0 turns it off): ~95% of the constant buffers stage A copies into the
+// ring are a buffer it copied earlier in the frame, with the same bytes (pre-game: ~26,000 copies
+// a frame, ~2.2 us a draw on the GPU command thread). The bytes are hashed; an equal earlier copy
+// that is still in the ring is bound again (ConstantRing::NoteReuse keeps it from being
+// overwritten until the packet is done).
+bool RingReuseEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_RING_REUSE");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+struct RingCopy {
+    u64 hash;
+    u64 at; ///< ring position (ConstantRing::LastAllocation)
+};
+constexpr const char* RingSkipNames[SkipKinds] = {"copied", "large", "GPU-written",
+                                                  "queued GPU write", "ring full", "HLE"};
+} // namespace
+
 void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDraw* prepared,
                            boost::container::static_vector<RingBinding, Shader::NUM_BUFFERS>& out) {
     const PreparedStage* prepared_stage = nullptr;
@@ -976,7 +1005,30 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
     }
     const u64 alignment = std::max<u64>(instance.StorageMinAlignment(),
                                         instance.UniformMinAlignment());
+    thread_local std::unordered_map<u64, RingCopy> reuse_cache;
+    thread_local std::vector<u8> staged;
     const auto copy = [&](u32 index, const void* source, VAddr address, u64 size) {
+        // Guest bytes: read once, hashed, and bound again where an equal copy is in the ring.
+        const bool reuse = !source && RingReuseEnabled();
+        u64 hash = 0;
+        const u64 key = address ^ (size << 44);
+        if (reuse) {
+            staged.resize(size);
+            runtime_memory_read_backing(address, staged.data(), size);
+            hash = XXH3_64bits(staged.data(), size);
+            if (const auto it = reuse_cache.find(key); it != reuse_cache.end() &&
+                                                       it->second.hash == hash &&
+                                                       constant_ring->Holds(it->second.at)) {
+                constant_ring->NoteReuse(it->second.at);
+                out.push_back({index, static_cast<u32>(size), it->second.at % ConstantRing::Capacity,
+                               address});
+                if (BbSections::Enabled()) {
+                    ring_reused.fetch_add(1, std::memory_order_relaxed);
+                }
+                return true;
+            }
+            source = staged.data();
+        }
         const auto offset = constant_ring->Allocate(size, alignment);
         if (!offset) {
             return false;
@@ -988,6 +1040,12 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             memory->CopySparseMemory(address, dst, size);
         }
         constant_ring->Flush(*offset, size);
+        if (reuse) {
+            if (reuse_cache.size() >= 65536) {
+                reuse_cache.clear();
+            }
+            reuse_cache[key] = {hash, constant_ring->LastAllocation()};
+        }
         out.push_back({index, static_cast<u32>(size), *offset, address});
         return true;
     };
@@ -1025,6 +1083,20 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
         // written by the GPU (now or by work still queued for the recording thread). What is not
         // copied is read on the recording thread: a CPU write over these bytes on this thread
         // waits for the packet (WaitForPendingReads).
+        if (BbSections::Enabled()) {
+            const RingSkip why =
+                size == 0 || size > VideoCore::BufferCache::STREAM_THRESHOLD ? SkipLarge
+                : buffer_cache.IsRegionGpuModified(address, size)          ? SkipGpuModified
+                : PendingWriteOverlaps(address, size)                       ? SkipPendingWrite
+                : !copy(index, nullptr, address, size)                      ? SkipRingFull
+                : hle_candidate                                             ? SkipHle
+                                                                            : SkipCopied;
+            ring_skips[why].fetch_add(1, std::memory_order_relaxed);
+            if (why != SkipCopied) {
+                NotePendingRead(address, size);
+            }
+            continue;
+        }
         if (size == 0 || size > VideoCore::BufferCache::STREAM_THRESHOLD ||
             buffer_cache.IsRegionGpuModified(address, size) || PendingWriteOverlaps(address, size) ||
             !copy(index, nullptr, address, size) || hle_candidate) {
@@ -1083,6 +1155,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
             }
             ring.clear();
             if (constant_ring && !BbToggle::Disabled(BbToggle::ConstantRing)) {
+                BB_ASECTION(APostRing);
                 CollectRingBindings(*stage, used_prepared, ring);
             } else {
                 untracked_reads_packet = draw_pipe->NextPacket(); // bindings not listed
@@ -1118,6 +1191,8 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     // the index buffer are still read there: a DumpConstRam over them waits for this packet.
     thread_local boost::container::static_vector<AmdGpu::Buffer, Shader::NUM_BUFFERS> vsharps;
     vsharps.clear();
+    {
+    BB_ASECTION(APostReads);
     if (pipeline && !pipeline->IsCompute()) {
         const auto* graphics = static_cast<const GraphicsPipeline*>(pipeline);
         if (const auto& fetch = graphics->GetFetchShader();
@@ -1147,6 +1222,7 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
             NotePendingRead(index_address, index_bytes);
         }
     }
+    }
     size += AlignPacket(u32(vsharps.size() * sizeof(AmdGpu::Buffer)));
     const u32 interval = VerifyInterval();
     const bool verify = interval && (draw_pipe->packets % interval) == 0;
@@ -1154,7 +1230,10 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
         size += sizeof(AmdGpu::Regs);
     }
 
-    u8* out = draw_pipe->Begin(size);
+    u8* out = [&] {
+        BB_ASECTION(APostBegin);
+        return draw_pipe->Begin(size);
+    }();
     u8* const start = out;
     auto& packet = *reinterpret_cast<DrawPacket*>(out);
     packet.kind = cs         ? (indirect ? PacketKind::IndirectDispatch : PacketKind::Dispatch)
@@ -1172,6 +1251,9 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     packet.cb_extent = liverpool->last_cb_extent;
     packet.db_extent = liverpool->last_db_extent;
     packet.ring_end = constant_ring ? constant_ring->Position() : 0;
+    if (constant_ring) {
+        constant_ring->EndPacket(packet.ring_end);
+    }
     packet.num_vsharps = static_cast<u32>(vsharps.size());
     out += sizeof(DrawPacket);
     std::memcpy(out, blocks.data(), num_blocks * sizeof(u16));
@@ -1468,6 +1550,26 @@ void Rasterizer::PrintPipeStats() {
             }
             last_sections[s] = now_cycles;
         }
+        // NHL 19: stage A (the GPU command thread), per pipelined draw.
+        static std::array<u64, BbSections::ACount> last_a{};
+        std::printf("\n  stage A us per draw:");
+        for (u32 s = 0; s < BbSections::ACount; ++s) {
+            const u64 now_cycles = BbSections::a_cycles[s].load(std::memory_order_relaxed);
+            if (packets > 0) {
+                std::printf(" %s %.2f", BbSections::ANames[s],
+                            1e6 * double(now_cycles - last_a[s]) / tsc_hz / packets);
+            }
+            last_a[s] = now_cycles;
+        }
+        std::printf("\n  stage A constant buffers per draw:");
+        for (u32 k = 0; k < SkipKinds; ++k) {
+            if (packets > 0) {
+                std::printf(" %s %.2f", RingSkipNames[k], ring_skips[k].exchange(0) / packets);
+            }
+        }
+        if (packets > 0) {
+            std::printf(" (of them reused %.2f)", ring_reused.exchange(0) / packets);
+        }
         // Racy reads of stage B's counters: diagnostics only.
         std::printf("\n  stage B tasks (us per frame-second, count/s):");
         static std::array<u64, TaskKinds> last_task_cycles{}, last_task_counts{};
@@ -1529,6 +1631,7 @@ bool Rasterizer::FilterDrawPasses() const {
 
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* prepared) {
     RENDERER_TRACE;
+    BB_ASECTION(ADraw);
     BbStats::draws.fetch_add(1, std::memory_order_relaxed);
 
     // bbport: with the draw pipeline this thread only selects the pipeline and hands the draw
@@ -1536,6 +1639,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     const bool pipelined = UseDrawPipe();
     if (pipelined && !FilterDrawPasses() &&
         !BbToggle::Disabled(BbToggle::PipelinedMemoryWrites)) {
+        BB_ASECTION(APostDraw);
         PostDraw(nullptr, nullptr, false, 0);
         return;
     }
@@ -1547,7 +1651,10 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             return;
         }
     }
-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    const GraphicsPipeline* pipeline = [&] {
+        BB_ASECTION(APipeline);
+        return pipeline_cache.GetGraphicsPipeline({}, prepared);
+    }();
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
@@ -1558,6 +1665,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         return;
     }
     if (pipelined && FilterDrawPasses()) {
+        BB_ASECTION(APostDraw);
         PostDraw(pipeline, used_prepared, is_indexed, index_offset);
         return;
     }

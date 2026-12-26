@@ -46,6 +46,7 @@ bash scripts/package-msys2.sh                       # dist/NHL20Native-windows-x
 | v0.1.3 | 2026-12-22 | Withdrawn: the "FSR 3.1" option never started in the game. |
 | v0.1.4 | 2026-12-23 | Native 1440p/4K (`patches/NHL20-Resolution.xml`, `BB_RENDER`), the new launcher (`launcher/imgui`), FSR 3.1 option removed |
 | v0.1.5 | 2026-12-23 | The FPS overlay (`gpu/shim/bbport_counter.h`, `fps_box` in bbport.ini), launcher text fixes |
+| v0.1.6 | 2026-12-26 | NHL 21 v0.1.5's crash fixes, image reuse and memory release; NHL 19's readback fixes (`BB_READ_STEP=1`, `BB_HONEST_LABELS=1`), but `BB_WRITE_STEP=0`: with 1 the jerseys jitter in team select; menu on held L3+R3. Linux (`run.sh`) keeps the old defaults |
 
 Release notes: `docs/release-notes/`.
 

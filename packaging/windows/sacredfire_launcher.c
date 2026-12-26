@@ -134,7 +134,7 @@ static int language_index_of(const wchar_t *id) {
 static const wchar_t *const managed_env[] = {
     L"BB_FULLSCREEN", L"BB_VK_VALIDATION", L"BB_FRAME_STATS", L"BB_MENU_TRACE", L"BB_GAMEPAD", L"BB_NEO",
     L"BB_READBACKS", L"BB_READBACK_LINEAR", L"BB_GPU_WRITE_TWINS", L"BB_WRITE_WINDOW", L"BB_FLIP_RATE", L"BB_VBLANK_HZ",
-    L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
+    L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_READ_STEP", L"BB_HONEST_LABELS", L"BB_VRAM_RELEASE", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG", L"BB_DISPLAY", L"BB_RENDER", L"BB_DMEM_MB",
 };
@@ -303,7 +303,7 @@ static void ini_set(const char *key, const char *value) {
             else fputs(line, out);
         }
         fclose(in);
-    } else fputs("# bbport settings (in-game menu: Insert / L3+R3)\n", out);
+    } else fputs("# bbport settings (in-game menu: Insert / hold L3+R3)\n", out);
     if (!written) fprintf(out, "%s=%s\n", key, value);
     fclose(out);
     MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -961,10 +961,17 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
      * coherent (the heap corruption of 0.1.4 is gone). Validated on Windows 2026-10-16 (RTX 3060):
      * Career fight ~47 FPS, blood and sweat, created fighter's skin, second fight and contract
      * without a crash. Their audit (BB_WRITE_WINDOW_DIAG) stays in the test launcher only. */
-    /* NHL 19: write windows and stepped writes send the players' cloth vertices to the GPU while
-     * the game still writes them (the jerseys shake): off. 60 FPS throughout (the game asks for
-     * 30 in matches) at the real 60 Hz: UFC 3's 480 Hz virtual vblank is not NHL 19's timing. */
+    /* Write windows send the players' cloth vertices to the GPU while the game still writes them
+     * (the jerseys shake): off, and so are stepped writes: unlike NHL 19 and 21, the jerseys jitter
+     * in team select (2026-12-26). As those two: reads beside GPU data on the same page are
+     * single-stepped instead of waiting for a readback, with fences written once the GPU has done
+     * the work. 60 FPS throughout (the game asks for 30 in matches) at the real
+     * 60 Hz: UFC 3's 480 Hz virtual vblank is not its timing. */
     game_env(L"BB_WRITE_WINDOW", L"0"); game_env(L"BB_WRITE_STEP", L"0");
+    game_env(L"BB_READ_STEP", L"1"); game_env(L"BB_HONEST_LABELS", L"1");
+    /* Guest memory blocks unused for a minute leave graphics memory once it is over 70 % full (a
+     * GTX 970 went over its 4 GB in long NHL 21 sessions). */
+    game_env(L"BB_VRAM_RELEASE", L"1");
     game_env(L"BB_FLIP_RATE", L"0"); game_env(L"BB_VBLANK_HZ", L"60");
     game_env(L"BB_Z16S8_AS_D16", L"1");
     /* Pre-upload restores blood and sweat on hits (UFC-49); validated on Windows together with
@@ -2089,7 +2096,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     SendMessageW(control(ID_PLAYER), EM_SETLIMITTEXT, 16, 0); y += 30;
     label(L"Language", 28, y, 118); combo(150, y, 280, ID_LANGUAGE, 0); y += 30;
     label(L"Controller", 28, y, 118); combo(150, y, 280, ID_GAMEPAD, 0); y += 30;
-    note(L"In-game menu: L3+R3 or Insert", 28, y + 4, 190, 18);
+    note(L"Menu: hold L3+R3 or Insert", 28, y + 4, 190, 18);
     button(L"Rescan", 226, y, 90, 24, ID_RESCAN);
     button(L"Controls...", 322, y, 108, 24, ID_CONTROLS);
     /* ONLINE */

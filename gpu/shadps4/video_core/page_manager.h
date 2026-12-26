@@ -56,6 +56,11 @@ public:
     /// ufc3 (BB_WRITE_STEP): the single-step trap after a write on an opened GPU-written page;
     /// false when this thread is not stepping one (the trap is not ours).
     static bool OnStepTrap(void* context);
+    /// NHL 19 (BB_READ_STEP=1): a guest read fault whose bytes are none of the GPU's runs with
+    /// its page readable for that one instruction (single step), instead of a readback.
+    static bool ReadStepEnabled();
+    /// Read faults since the last call: stepped, over GPU bytes (readback), not decodable.
+    static void TakeReadStepCounts(u64& stepped, u64& over_gpu, u64& undecoded);
 
     /// bbport (ufc3, BB_WRITE_WINDOW): modes 1/2 keep GPU-written pages open for writes beside GPU bytes
     /// for the CPU until the game's next submission, then their changed words go to VRAM.
@@ -80,6 +85,9 @@ public:
     /// cannot see a CPU write that leaves the stale guest value over GPU bytes (VRAM keeps the
     /// GPU's); a site that writes over GPU data reads the page back first, as without windows.
     static bool WindowSiteBarred();
+    /// NHL 19 (BB_WRITE_STEP_SITES): the write fault being handled on this thread: its guest
+    /// instruction's offset in the image (0: none or not guest code).
+    static u64 CurrentFaultSite();
     /// UFC-48: GPU bytes left GPU-owned, since the last call, on pages where a window's CPU writes
     /// took over others (the bytes a window cannot tell were rewritten unchanged).
     static u64 TakeWindowAmbiguousBytes();
