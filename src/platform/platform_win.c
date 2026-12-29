@@ -895,7 +895,11 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
         sse4a_emulate(info->ContextRecord)) return EXCEPTION_CONTINUE_EXECUTION;
     if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
         /* GPU page tracking (write-protected guest pages) is resolved first. */
-        if (gpu_fault && gpu_fault(info, (void *)record->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+        /* Nothing is ever mapped in the first 64 KiB: an access there is a missing object, not GPU data.
+         * The GPU side used to take such a read for one beside its data and let it run again for good
+         * (it looked like an endless "Connecting"); now it ends with the report below. */
+        const int null_page = record->ExceptionInformation[1] < 0x10000;
+        if (!null_page && gpu_fault && gpu_fault(info, (void *)record->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
         bb_fault_jmp_buf *recover = recover_point ? recover_point() : NULL;
         if (recover) {
             /* A speculative guest memory read (GPU draw preparation) faulted: the thread resumes

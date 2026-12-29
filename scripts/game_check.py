@@ -36,7 +36,9 @@ SUPPORTED = {
     # NHL 20 CUSA15439 (US, UP0006) 1.20, SDK 6.508: between NHL 19 and 21, set up like them.
     'ff57ba7fbf7fc1d056aeded9e5eea9bceced7b516933c3ad735bf3da95eb6e68': dict(
         name='nhl20', title='CUSA15439', version='01.20', game='NHL 20', update='CUSA15439-patch',
-        modules=('libc.prx', 'libSceFios2.prx'), patches=False),
+        # EAWebKit (the embedded browser) is loaded by the online login with sceKernelLoadStartModule:
+        # linked here, the runtime answers that load with it (as in NHL 19).
+        modules=('libc.prx', 'libSceFios2.prx', 'nhl/data/kettle/eawebkit.prx'), patches=False),
 }
 BY_TITLE = {p['title']: p for p in SUPPORTED.values()}
 # Images that are known NOT to be 1.14: the base game's executable (1.00). With a 1.14 param.sfo

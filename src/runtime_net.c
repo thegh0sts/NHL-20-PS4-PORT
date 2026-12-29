@@ -48,6 +48,7 @@ typedef int HostSocket;
 static int online = -1;
 static char server_host[256];
 static uint32_t server_addr; /* network order */
+static uint32_t own_address; /* BB_LOCAL_ADDRESS, network order; 0: not set */
 static int net_log;
 static uint64_t net_trace_size;
 #ifndef _WIN32
@@ -135,6 +136,16 @@ static void configure(void) {
             server_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
             freeaddrinfo(res);
         }
+    }
+    /* BB_LOCAL_ADDRESS=127.0.0.2: this copy of the game has an address of its own, reported to the
+     * game and used for its sockets. For two copies on one PC, which otherwise want the same port
+     * (UDP 3659) at the same address; all of 127.x.x.x belongs to this PC. */
+    const char *own = getenv("BB_LOCAL_ADDRESS");
+    if (own && *own) {
+        if (inet_pton(AF_INET, own, &a) == 1 && a.s_addr) {
+            own_address = a.s_addr;
+            printf("Online: this copy's own address is %s (BB_LOCAL_ADDRESS)\n", own);
+        } else printf("Online: BB_LOCAL_ADDRESS=%s is not an address; ignored\n", own);
     }
     const char *log = getenv("BB_NET_LOG");
     net_log = log && *log ? atoi(log) : 1;
@@ -256,7 +267,8 @@ static ABI int32_t net_bind(int id, const void *addr, uint32_t len) {
     struct sockaddr_in h; to_host(addr, &h);
     /* The game binds to the address netctl reported; listen on every interface instead so the
      * local server (loopback) and the other player (LAN) both reach the socket. */
-    if (h.sin_addr.s_addr == local_address()) h.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (h.sin_addr.s_addr == local_address()) h.sin_addr.s_addr = own_address ? own_address : htonl(INADDR_ANY);
+    else if (own_address && h.sin_port && h.sin_addr.s_addr == htonl(INADDR_ANY)) h.sin_addr.s_addr = own_address;
     const int r = bind(k->s, (struct sockaddr *)&h, sizeof h);
     LOG("bind %d %s -> %d", id, addr_text(addr), r);
     return r == 0 ? 0 : fail(host_errno());
@@ -348,40 +360,58 @@ static void net_trap(const void *buf, uint64_t size) {
         hit = b[i + 6] == (comp >> 8 & 0xff) && b[i + 7] == (comp & 0xff) && b[i + 8] == (cmd >> 8 & 0xff) &&
               b[i + 9] == (cmd & 0xff) && (b[i + 13] >> 5) == 0 && b[i] == 0 && b[i + 1] == 0;
     if (!hit) return;
-    const uintptr_t lo = 0x800000000ull, hi = 0x800000000ull + 0x50d96dcull;
+    const uintptr_t lo = 0x800000000ull, hi = 0x800000000ull + 0x7000000ull; /* the image and its linked modules */
     const uintptr_t top = platform_thread_stack_top();
     const uintptr_t *sp = (const uintptr_t *)__builtin_frame_address(0);
     char line[2048]; int n = 0, found = 0;
     for (int i = 0; i < 20000 && (uintptr_t)(sp + i + 1) <= top && found < 60 && n < (int)sizeof line - 24; ++i)
         if (sp[i] >= lo && sp[i] < hi) { n += snprintf(line + n, sizeof line - n, " +%#lx", (unsigned long)(sp[i] - lo)); ++found; }
     LOG("trap: Blaze %x:%x sent; game return addresses on the stack:%s", comp, cmd, line);
-#ifndef _WIN32
     /* BB_NET_TRAP_DUMP=file: also save the game image as it is now (initialized reflection tables,
-     * game state), readable regions only, for offline analysis. Once. */
+     * game state), readable regions only (others as zeros), for offline analysis
+     * (tools/ufc3_tdf_schema.py). Once. BB_NET_TRAP_DUMP_SIZE (hex, default 0x7000000): how much
+     * from the image base; enough for the eboot and its linked modules (NHL 19: ~0x65b0000). */
     static int dumped;
     const char *path = getenv("BB_NET_TRAP_DUMP");
     if (path && !dumped) {
         dumped = 1;
-        FILE *out = fopen(path, "wb"), *maps = fopen("/proc/self/maps", "r");
-        const uintptr_t end = lo + 0x2e3a000ull;
-        char row[256];
-        uintptr_t at = lo;
+        const char *sz = getenv("BB_NET_TRAP_DUMP_SIZE");
+        const uintptr_t end = lo + (sz && *sz ? (uintptr_t)strtoull(sz, NULL, 16) : 0x7000000ull);
         static const char zero[4096];
-        while (out && maps && fgets(row, sizeof row, maps)) {
-            unsigned long a0, a1; char perm[5];
-            if (sscanf(row, "%lx-%lx %4s", &a0, &a1, perm) != 3 || a1 <= lo || a0 >= end) continue;
-            if (a0 < lo) a0 = lo;
-            if (a1 > end) a1 = end;
-            for (; at < a0; at += 4096) fwrite(zero, 1, 4096, out);
-            if (perm[0] == 'r') fwrite((const void *)a0, 1, a1 - a0, out);
-            else for (uintptr_t z = a0; z < a1; z += 4096) fwrite(zero, 1, 4096, out);
-            at = a1;
-        }
-        if (maps) fclose(maps);
-        if (out) fclose(out);
-        LOG("trap: game image saved to %s", path);
-    }
+        uint64_t saved = 0;
+        FILE *out = fopen(path, "wb");
+        for (uintptr_t at = lo; out && at < end;) {
+            uintptr_t next = end; int readable = 0;
+#ifdef _WIN32
+            MEMORY_BASIC_INFORMATION mbi;
+            if (VirtualQuery((const void *)at, &mbi, sizeof mbi) == sizeof mbi) {
+                next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+                const DWORD prot = mbi.Protect & 0xff;
+                readable = mbi.State == MEM_COMMIT && !(mbi.Protect & PAGE_GUARD) && prot != PAGE_NOACCESS &&
+                           prot != PAGE_EXECUTE && prot != 0;
+            } else next = at + 4096;
+#else
+            FILE *maps = fopen("/proc/self/maps", "r");
+            char row[256];
+            next = end;
+            while (maps && fgets(row, sizeof row, maps)) {
+                unsigned long a0, a1; char perm[5];
+                if (sscanf(row, "%lx-%lx %4s", &a0, &a1, perm) != 3) continue;
+                if (a0 <= at && at < a1) { next = a1; readable = perm[0] == 'r'; break; }
+                if (a0 > at && a0 < next) next = a0; /* a gap: unmapped up to the next mapping */
+            }
+            if (maps) fclose(maps);
 #endif
+            if (next > end) next = end;
+            if (next <= at) next = at + 4096;
+            if (readable) { fwrite((const void *)at, 1, next - at, out); saved += next - at; }
+            else for (uintptr_t z = at; z < next; z += 4096) fwrite(zero, 1, next - z < 4096 ? next - z : 4096, out);
+            at = next;
+        }
+        if (out) fclose(out);
+        LOG("trap: game image saved to %s (%llu MiB readable of %llu MiB)", path,
+            (unsigned long long)(saved >> 20), (unsigned long long)((end - lo) >> 20));
+    }
 }
 static ABI int32_t net_send(int id, const void *buf, uint64_t size, int flags) {
     Socket *k = get_socket(id); if (!k) return fail(9);
@@ -508,6 +538,21 @@ static ABI int32_t net_getpeername(int id, void *addr, uint32_t *len) {
 }
 static ABI int32_t net_abort(int id, int flags) { (void)flags; LOG("abort %d", id); return 0; }
 
+/* ---- resolvers: their own ids (RESOLVER_BASE + n), so an epoll can watch them apart from sockets.
+ * DirtySDK (NHL 19's network library) resolves asynchronously: it creates a resolver, starts the
+ * lookup, adds the resolver to an epoll ("DirtySDK_DNS") and waits for it to be readable. With
+ * every resolver id 1 the epoll watched socket 1 (a UDP socket) instead, never readable: the
+ * game never connected to a Blaze server named by a host name.
+ * The lookup itself still runs at the start call; the resolver is readable from then on. ---- */
+#define RESOLVER_BASE 0x1000
+#define MAX_RESOLVERS 64
+typedef struct { int used, done; int32_t error; } Resolver;
+static Resolver resolvers[MAX_RESOLVERS];
+static Resolver *get_resolver(int id) {
+    const int i = id - RESOLVER_BASE;
+    return i > 0 && i < MAX_RESOLVERS && resolvers[i].used ? &resolvers[i] : NULL;
+}
+
 /* ---- epoll over poll(): PS4 event {u32 events, pad; u64 ident; u64 data} ---- */
 #define MAX_EPOLLS 32
 #define MAX_WATCH 64
@@ -555,13 +600,20 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         struct pollfd fds[MAX_WATCH];
 #endif
         int ids[MAX_WATCH]; uint64_t data[MAX_WATCH]; uint32_t wants[MAX_WATCH];
-        int n = 0, queued = 0, has_p2p = 0;
+        PsEpollEvent resolved[MAX_WATCH]; /* resolvers whose lookup is done (readable) */
+        int n = 0, queued = 0, has_p2p = 0, done = 0;
         pthread_mutex_lock(&lock);
         Epoll *e = &epolls[eid];
         if (!e->used) { pthread_mutex_unlock(&lock); return fail(9); }
         for (int i = 0; i < e->count; ++i) {
             Socket *k = get_socket(e->watch[i].id);
-            if (!k) continue;
+            if (!k) {
+                const Resolver *rv = get_resolver(e->watch[i].id);
+                if (rv && rv->done && (e->watch[i].events & 1))
+                    resolved[done++] = (PsEpollEvent){.events = 1, .ident = (uint64_t)e->watch[i].id,
+                                                      .data = e->watch[i].data};
+                continue;
+            }
             if (k->p2p) {
                 has_p2p = 1;
                 p2p_pump_locked(k->p2p);
@@ -577,7 +629,7 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         uint64_t now = platform_monotonic_ns();
         int ms = deadline == UINT64_MAX ? -1 : now >= deadline ? 0 :
             (int)((deadline - now + 999999) / 1000000);
-        if (queued) ms = 0;
+        if (queued || done) ms = 0;
         else if (has_p2p && (ms < 0 || ms > 10)) ms = 10;
         int r = 0;
         if (n) {
@@ -592,6 +644,7 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         }
         if (r < 0) return fail(host_errno());
         int out = 0;
+        for (int i = 0; i < done && out < max; ++i) events[out++] = resolved[i];
         pthread_mutex_lock(&lock);
         for (int i = 0; i < n && out < max; ++i) {
             Socket *k = get_socket(ids[i]);
@@ -620,10 +673,37 @@ static int ends_with(const char *s, const char *suffix) {
     return 1;
 }
 static int32_t resolver_error;
-static ABI int32_t resolver_create(const char *name, int pool, int flags) { (void)name; (void)pool; (void)flags; return 1; }
-static ABI int32_t resolver_destroy(int id) { (void)id; return 0; }
+static ABI int32_t resolver_create(const char *name, int pool, int flags) {
+    (void)pool;
+    pthread_mutex_lock(&lock);
+    int i = 1;
+    while (i < MAX_RESOLVERS && resolvers[i].used) ++i;
+    if (i < MAX_RESOLVERS) resolvers[i] = (Resolver){.used = 1};
+    pthread_mutex_unlock(&lock);
+    if (i >= MAX_RESOLVERS) return fail(24);
+    if (net_log > 1) LOG("resolver create \"%s\" flags %#x -> %d", name ? name : "", flags, RESOLVER_BASE + i);
+    return RESOLVER_BASE + i;
+}
+static ABI int32_t resolver_destroy(int id) {
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) rv->used = 0;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static int32_t resolve_name(const char *host, uint32_t *addr);
+/* The lookup runs now; an asynchronous caller then sees the resolver readable (epoll) and asks for
+ * the result with sceNetResolverGetError. */
 static ABI int32_t resolver_ntoa(int id, const char *host, uint32_t *addr, int timeout, int retry, int flags) {
-    (void)id; (void)timeout; (void)retry; (void)flags;
+    (void)timeout; (void)retry; (void)flags;
+    const int32_t r = resolve_name(host, addr);
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) { rv->error = r; rv->done = 1; }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+static int32_t resolve_name(const char *host, uint32_t *addr) {
     if (!host || !addr) return fail(22);
     struct in_addr literal;
     if (inet_pton(AF_INET, host, &literal) == 1) { *addr = literal.s_addr; return 0; }
@@ -638,12 +718,23 @@ static ABI int32_t resolver_ntoa(int id, const char *host, uint32_t *addr, int t
     return resolver_error;
 }
 static ABI int32_t resolver_aton(int id, const uint32_t *addr, char *host, int size, int timeout, int retry, int flags) {
-    (void)id; (void)timeout; (void)retry; (void)flags;
+    (void)timeout; (void)retry; (void)flags;
     if (!addr || !host || size <= 0) return fail(22);
     inet_ntop(AF_INET, addr, host, (socklen_t)size);
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) { rv->error = 0; rv->done = 1; }
+    pthread_mutex_unlock(&lock);
     return 0;
 }
-static ABI int32_t resolver_get_error(int id, int32_t *result) { (void)id; if (result) *result = resolver_error; return 0; }
+static ABI int32_t resolver_get_error(int id, int32_t *result) {
+    pthread_mutex_lock(&lock);
+    const Resolver *rv = get_resolver(id);
+    const int32_t error = rv ? rv->error : resolver_error;
+    pthread_mutex_unlock(&lock);
+    if (result) *result = error;
+    return 0;
+}
 static ABI int32_t resolver_abort(int id, int flags) { (void)id; (void)flags; return 0; }
 
 /* ---- NetCtl: connected, with the address of the interface that reaches the server ---- */
@@ -663,6 +754,7 @@ static uint32_t local_address(void) {
     /* The address the other player reaches this PC at. With the server on this PC (127.0.0.1)
      * that is the LAN interface, not loopback; the game announces it to the peer. */
     static uint32_t cached;
+    if (own_address) return own_address;
     if (cached) return cached;
     cached = route_source(server_addr);
     if (!cached || is_loopback(cached)) {
@@ -698,8 +790,27 @@ static ABI int32_t netctl_nat(uint32_t *info) {
     info[1] = 1; info[2] = 2; info[3] = local_address();
     return 0;
 }
-static ABI int32_t netctl_register(void *cb, void *arg, int32_t *cid) { (void)cb; (void)arg; if (cid) *cid = 1; return 0; }
+/* Callbacks the game registers run from its own polling (sceNetCtlCheckCallback,
+ * sceNpCheckCallback), as on the console. Online, each is told once that the network is up
+ * (NetCtl event 3, IP obtained) and that the user is signed in to PSN (state 2): NHL 19's login
+ * waits for those events after its EA account sign-in before Blaze logs in (the callbacks were
+ * accepted and never called, and the game waited forever after /connect/tokeninfo). */
+typedef void (ABI *NetCtlCallback)(int32_t event, void *arg);
+static NetCtlCallback netctl_cb; static void *netctl_cb_arg; static int netctl_cb_done;
+static ABI int32_t netctl_register(void *cb, void *arg, int32_t *cid) {
+    netctl_cb = (NetCtlCallback)cb; netctl_cb_arg = arg; netctl_cb_done = 0;
+    if (cid) *cid = 1;
+    return 0;
+}
 static ABI int32_t netctl_ok(void) { return 0; }
+static ABI int32_t netctl_check(void) {
+    NetCtlCallback cb = netctl_cb;
+    if (cb && !__atomic_exchange_n(&netctl_cb_done, 1, __ATOMIC_ACQ_REL)) {
+        LOG("netctl: callback told: IP obtained (event 3)");
+        cb(3, netctl_cb_arg);
+    }
+    return 0;
+}
 static ABI int32_t netctl_result(int code, int *result) { (void)code; if (result) *result = 0; return 0; }
 
 /* ---- PSN: signed in, PS Plus, an authorization code the server accepts ---- */
@@ -720,11 +831,50 @@ static void online_id(char *out20) { /* {char data[16]; s8 term; s8 dummy[3]} */
     clean[n] = 0;
     memcpy(out20, clean, (size_t)n);
 }
+#define NP_INVALID_ARGUMENT ((int32_t)0x80550003)
 static int32_t next_request = 0x20000001;
 static ABI int32_t np_state(int32_t user, uint32_t *state) { (void)user; if (state) *state = 2; return 0; }
-static ABI int32_t np_online_id(int32_t user, char *id) { (void)user; if (!id) return (int32_t)0x80550003; online_id(id); return 0; }
-static ABI int32_t np_np_id(int32_t user, char *id) { (void)user; if (!id) return (int32_t)0x80550003; memset(id, 0, 36); online_id(id); return 0; }
-static ABI int32_t np_account_id(int32_t user, uint64_t *id) { (void)user; if (id) *id = account_id(); return 0; }
+static ABI int32_t np_online_id(int32_t user, char *id) {
+    (void)user;
+    if (!id) return NP_INVALID_ARGUMENT;
+    online_id(id); return 0;
+}
+static ABI int32_t np_np_id(int32_t user, char *id) {
+    (void)user;
+    if (!id) return NP_INVALID_ARGUMENT;
+    memset(id, 0, 36); online_id(id); return 0;
+}
+typedef void (ABI *NpStateCallbackA)(int32_t user, int32_t state, void *arg);
+typedef void (ABI *NpStateCallback)(int32_t user, int32_t state, const void *np_id, void *arg);
+static void *np_state_cb; static void *np_state_cb_arg; static int np_state_cb_a, np_state_cb_done;
+static ABI int32_t np_register_state_a(void *cb, void *arg) {
+    np_state_cb_a = 1; np_state_cb_arg = arg; np_state_cb_done = 0; np_state_cb = cb;
+    if (net_log) LOG("PSN: state callback registered");
+    return 1;
+}
+static ABI int32_t np_register_state(void *cb, void *arg) {
+    np_state_cb_a = 0; np_state_cb_arg = arg; np_state_cb_done = 0; np_state_cb = cb;
+    if (net_log) LOG("PSN: state callback registered (old form)");
+    return 1;
+}
+static ABI int32_t np_unregister_state(int32_t id) { (void)id; np_state_cb = NULL; return 0; }
+static ABI int32_t np_check_callback(void) {
+    void *cb = np_state_cb;
+    if (cb && !__atomic_exchange_n(&np_state_cb_done, 1, __ATOMIC_ACQ_REL)) {
+        LOG("PSN: state callback told: user 1 signed in (state 2)");
+        if (np_state_cb_a) ((NpStateCallbackA)cb)(1, 2, np_state_cb_arg);
+        else {
+            char np_id[36]; memset(np_id, 0, sizeof np_id); online_id(np_id);
+            ((NpStateCallback)cb)(1, 2, np_id, np_state_cb_arg);
+        }
+    }
+    return 0;
+}
+static ABI int32_t np_account_id(int32_t user, uint64_t *id) {
+    (void)user;
+    if (id) *id = account_id();
+    return 0;
+}
 static ABI int32_t np_country(int32_t user, char *code) { (void)user; if (code) { code[0] = 'u'; code[1] = 's'; code[2] = 0; code[3] = 0; } return 0; }
 static ABI int32_t np_request(const void *param) {
     (void)param;
@@ -772,10 +922,26 @@ static ABI int32_t np_webapi_context(int32_t lib, int32_t user) {
     if (net_log) LOG("PSN: web API context for library %d user %d -> 1", lib, user);
     return 1;
 }
+/* PSN push events (invitations, presence): the offline answer (signed out) made the game sign
+ * out of PSN and EA when it set up its event filter for online play ("...until you sign in to
+ * PlayStation Network"). A filter and a callback that never fire: no push events arrive. */
+static ABI int32_t np_push_filter(int32_t lib, int32_t handle, const char *service, uint32_t label,
+                                  const void *params, size_t count) {
+    (void)handle; (void)params;
+    LOG("PSN: push event filter for library %d, service %s label %u, %zu filter(s) -> 1",
+        lib, service ? service : "(none)", label, count);
+    return 1;
+}
+static ABI int32_t np_push_callback(int32_t user, int32_t filter, void *callback, void *arg) {
+    (void)callback; (void)arg;
+    LOG("PSN: push event callback for context %d filter %d -> 1", user, filter);
+    return 1;
+}
+static ABI int32_t np_push_ok(int32_t a, int32_t b) { (void)a; (void)b; return 0; }
 typedef struct {
     int used;
     int64_t id;
-    char body[1024];
+    char body[4096];
     size_t len, read_at;
 } WebReq;
 static WebReq web_reqs[8];
@@ -785,22 +951,30 @@ static const char *peer_name(void) {
     return n && *n ? n : "Rival";
 }
 static void profile_json(char *out, size_t cap, const char *ids) {
-    /* One object per account id. The local id uses this PC's player name. */
+    /* One object per account id. The local id uses this PC's player name. "avatarUrls" (what
+     * @default holds): NHL 19's Online Versus hub downloads the avatar right after the profile and
+     * shows "Failed to retrieve data" (code 9999) without one. Only *.ea.com reaches the online
+     * server, which answers /psn-avatar/ with a picture. */
     size_t n = 0;
     n += (size_t)snprintf(out + n, cap - n, "{\"profiles\":[");
     int first = 1;
     const char *p = ids;
-    while (*p && n + 160 < cap) {
+    while (*p && n + 600 < cap) {
         char tok[32]; int k = 0;
         while (*p && *p != ',' && *p != '&' && k < 31) tok[k++] = *p++;
         tok[k] = 0;
         if (*p == ',') ++p;
         if (!k) break;
         unsigned long long id = strtoull(tok, NULL, 10);
-        const char *name = id == account_id() ? player_name() : peer_name();
+        /* The local player as the server knows it (np_online_id): "Player_1", not "Player 1". */
+        char own[20]; online_id(own);
+        const char *name = id == account_id() ? own : peer_name();
         n += (size_t)snprintf(out + n, cap - n,
-            "%s{\"accountId\":\"%s\",\"onlineId\":\"%s\",\"personalDetail\":{\"displayName\":\"%s\"}}",
-            first ? "" : ",", tok, name, name);
+            "%s{\"accountId\":\"%s\",\"onlineId\":\"%s\",\"personalDetail\":{\"displayName\":\"%s\"},"
+            "\"avatarUrls\":[{\"size\":\"s\",\"avatarUrl\":\"https://accounts.ea.com/psn-avatar/%s/s.png\"},"
+            "{\"size\":\"m\",\"avatarUrl\":\"https://accounts.ea.com/psn-avatar/%s/m.png\"},"
+            "{\"size\":\"l\",\"avatarUrl\":\"https://accounts.ea.com/psn-avatar/%s/l.png\"}]}",
+            first ? "" : ",", tok, name, name, tok, tok, tok);
         first = 0;
         if (*p == '&' || *p == '?') break;
     }
@@ -1000,7 +1174,7 @@ static int32_t http_perform(int id, const void *body, uint64_t size) {
     if (colon && (!slash || colon < slash)) port = atoi(colon + 1);
     const char *path = slash ? slash : "/";
     uint32_t addr = 0;
-    if (resolver_ntoa(1, host, &addr, 0, 0, 0) != 0) { h->status = 0; LOG("http %d: %s refused", id, host); return (int32_t)0x80431063; }
+    if (resolve_name(host, &addr) != 0) { h->status = 0; LOG("http %d: %s refused", id, host); return (int32_t)0x80431063; }
     HostSocket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = addr};
     remap_port(&a);
@@ -1022,11 +1196,12 @@ static int32_t http_perform(int id, const void *body, uint64_t size) {
         close_socket(s);
         return (int32_t)0x80431063;
     }
+    const size_t limit = 2u * 1024 * 1024;
     size_t cap = 65536, used = 0; char *buf = malloc(cap);
     if (!buf) { close_socket(s); return (int32_t)0x80431022; }
     for (;;) {
         if (used + 4096 > cap) {
-            if (cap >= 2 * 1024 * 1024) { free(buf); close_socket(s); return (int32_t)0x80431022; }
+            if (cap >= limit) { free(buf); close_socket(s); return (int32_t)0x80431022; }
             cap *= 2;
             char *grown = realloc(buf, cap);
             if (!grown) { free(buf); close_socket(s); return (int32_t)0x80431022; }
@@ -1129,6 +1304,19 @@ static ABI int32_t http_read(int id, void *data, uint64_t size) {
     memcpy(data, h->response + h->body_at + h->read_at, n);
     h->read_at += n;
     LOG("http %d: read %zu", id, n);
+    /* BB_NET_LOG=2: the redirector's answer (which Blaze server, port and TLS the game is sent to).
+     * Only the redirector: other answers carry account tokens. */
+    if (net_log >= 2 && n && strstr(h->url, "/redirector/")) {
+        char text[1100]; size_t t = 0;
+        const unsigned char *b = (const unsigned char *)data;
+        for (size_t i = 0; i < n && t < sizeof text - 4; ++i) {
+            const unsigned char c = b[i];
+            if (c == '\n' || c == '\r') { if (t && text[t - 1] != ' ') text[t++] = ' '; }
+            else text[t++] = c >= 0x20 && c < 0x7f ? (char)c : '.';
+        }
+        text[t] = 0;
+        LOG("http %d: redirector answer: %s", id, text);
+    }
     return (int32_t)n;
 }
 static ABI int32_t http_all_headers(int id, char **header, uint64_t *size) {
@@ -1221,10 +1409,13 @@ static const RuntimeExport exports[] = {
     {"sceNetResolverGetError", resolver_get_error}, {"sceNetResolverAbort", resolver_abort},
     {"sceNetCtlInit", netctl_init}, {"sceNetCtlTerm", netctl_term}, {"sceNetCtlGetState", netctl_state},
     {"sceNetCtlGetInfo", netctl_info}, {"sceNetCtlGetNatInfo", netctl_nat},
-    {"sceNetCtlRegisterCallback", netctl_register}, {"sceNetCtlCheckCallback", netctl_ok},
+    {"sceNetCtlRegisterCallback", netctl_register}, {"sceNetCtlCheckCallback", netctl_check},
     {"sceNetCtlUnregisterCallback", netctl_ok}, {"sceNetCtlGetResult", netctl_result},
     {"sceNetCtlRegisterCallbackForNpToolkit", netctl_register}, {"sceNetCtlCheckCallbackForNpToolkit", netctl_ok},
     {"sceNetCtlUnregisterCallbackForNpToolkit", netctl_ok},
+    {"sceNpRegisterStateCallbackA", np_register_state_a}, {"sceNpRegisterStateCallback", np_register_state},
+    {"sceNpUnregisterStateCallbackA", np_unregister_state}, {"sceNpUnregisterStateCallback", np_unregister_state},
+    {"sceNpCheckCallback", np_check_callback},
     {"sceNpGetState", np_state}, {"sceNpGetOnlineId", np_online_id}, {"sceNpGetNpId", np_np_id},
     {"sceNpGetAccountIdA", np_account_id}, {"sceNpGetAccountCountryA", np_country},
     {"sceNpCreateAsyncRequest", np_request}, {"sceNpCreateRequest", np_request}, {"sceNpDeleteRequest", np_ok},
@@ -1239,6 +1430,10 @@ static const RuntimeExport exports[] = {
     {"sceNpWebApiCreateRequest", np_webapi_request}, {"sceNpWebApiDeleteRequest", np_webapi_delete_request},
     {"sceNpWebApiReadData", np_webapi_read}, {"sceNpWebApiSendRequest", np_webapi_send2},
     {"sceNpWebApiSendRequest2", np_webapi_send2},
+    {"sceNpWebApiCreateExtdPushEventFilter", np_push_filter},
+    {"sceNpWebApiRegisterExtdPushEventCallbackA", np_push_callback},
+    {"sceNpWebApiUnregisterExtdPushEventCallback", np_push_ok},
+    {"sceNpWebApiDeleteExtdPushEventFilter", np_push_ok},
     {"sceHttpInit", http_init}, {"sceHttpCreateTemplate", http_template},
     {"sceHttpCreateConnectionWithURL", http_connection}, {"sceHttpCreateRequestWithURL", http_request},
     {"sceHttpCreateRequestWithURL2", http_request2}, {"sceHttpAddRequestHeader", http_add_header},

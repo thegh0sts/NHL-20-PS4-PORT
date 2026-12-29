@@ -10,7 +10,8 @@ State on 2026-11-18, updated 2026-12-08. The next thing to do is at the end, und
 - Started from the NHL 21 port (v0.1.1), which grew from the NHL 19 port and GNSB's UFC 3 port, so
   most fixes are shared with those repos (see **Shared code** below).
 - Game: **CUSA15439** (North America) with update **1.20**, recognised by a fingerprint of its
-  executable (`scripts/game_check.py`, profile `nhl20`). Offline only (no online mode).
+  executable (`scripts/game_check.py`, profile `nhl20`). Online: private 1v1 on
+  our own server (`tools/nhl20_server.py`, launcher Host / Join server), in testing since 2026-12-29.
 - Repo: `I:\PS4-ports\NHL-20-PS4-PORT` (moved on 2026-12-22), GitHub `thegh0sts/NHL-20-PS4-PORT` (public).
   Commits use `17183580+thegh0sts@users.noreply.github.com`.
 - **Never commit or publish game files or files made from them**: `nhl20\` (the dump), `out\`

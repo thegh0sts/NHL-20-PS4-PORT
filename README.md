@@ -40,7 +40,7 @@ crowd drawn correctly. Everything else is still to be checked.
 | Frame rate | Smooth in menus and matches (the port keeps 60) |
 | Controller | Detected (Xbox controller tested) |
 | Local multiplayer (several controllers) | Not yet |
-| Online play | Not available (see [Online](#online)) |
+| Online play | Private 1v1 between two PCs, in testing (see [Online](#online)) |
 | Native 1440p and 4K | Working; only tested briefly, on one PC (RTX 4080 SUPER) |
 | Launcher (`NHL20.exe`) | Working |
 | Intel CPUs | Working: the game's AMD-only SSE4a instructions are emulated |
@@ -160,9 +160,24 @@ published as pre-releases, and reports from anyone who tries them are very welco
 
 ## Online
 
-The port doesn't connect to EA's servers. As in the NHL 19 port, the game starts in a network mode
-with no server behind it (`BB_ONLINE_SERVER=127.0.0.1`), so it behaves like a PS4 that can't reach
-EA, and plays offline.
+The port doesn't connect to EA's servers. By default the game starts in a network mode with no server
+behind it (`BB_ONLINE_SERVER=127.0.0.1`), so it behaves like a PS4 that can't reach EA, and plays offline.
+
+**Private 1v1 (in testing):** one player hosts a small server from the Windows launcher, a friend joins,
+and the match runs directly between the two PCs. So far it has only been played between two copies on
+one PC; two real PCs and a full game to the end are untested.
+
+1. **Host:** Settings > Online > **Host server**, pick your address, send it to your friend, press Play.
+2. **Friend:** Settings > Online > **Join server**, type in that address, press Play after the host has.
+3. **Both:** open Online Versus, pick a team and start the game, the second player within 60 seconds of
+   the first.
+
+Both need this version, their own game with update 1.20 and different player names, and the same home
+network or a VPN such as Tailscale. The host's firewall must allow TCP 42230, 40443, 40080, 10041, 10744,
+10745, 17502 and UDP 17502; the match itself uses UDP 3659.
+
+From source, two copies on one PC (one MSYS2 window each): `python3 tools/nhl20_server.py`,
+`bash scripts/run-private.sh 1`, and once that one is at the main menu `bash scripts/run-private.sh 2`.
 
 ## Building from source
 
@@ -336,7 +351,7 @@ First test release of the NHL 20 port.
 **Known issues**
 - Most modes, and matches played to the end, are untested
 - The first match after a new install opens on a black screen while the shader cache is built
-- One local player only; no online play; only the North American 1.20 version is recognised
+- One local player only; online play is private 1v1 only, in testing; only the North American 1.20 version is recognised
 
 ## Credits
 

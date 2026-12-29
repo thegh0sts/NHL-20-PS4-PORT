@@ -15,6 +15,7 @@ import time
 import uuid
 
 from blaze_tdf import INT, STRING, STRUCT, LIST, MAP, UNION, BLOB, OBJID, GENERIC, NOTIFICATION, Frame, Struct, Union
+from ufc3_auth import platform_info
 
 GAME_MANAGER = 4
 USER_SESSIONS = 0x7802
@@ -157,7 +158,7 @@ class Player:
         """ReplicatedGamePlayer."""
         a = self.account
         return Struct(
-            BLOB=(BLOB, b''), CONG=(INT, a.id), CSID=(INT, self.slot), DSUI=(INT, 0),
+            AIDS=(STRUCT, platform_info(a)), BLOB=(BLOB, b''), CONG=(INT, a.id), CSID=(INT, self.slot), DSUI=(INT, 0),
             EXBL=(BLOB, b''), EXID=(INT, getattr(a, 'psn_id', 0) or 0),
             GID=(INT, game.gid), JFPS=(INT, 0), JVMM=(INT, int(self.matched)), LOC=(INT, 1701729619), NAME=(STRING, a.name),
             NASP=(STRING, 'cem_ea_id'), PATT=(MAP, (STRING, STRING, [])), PID=(INT, a.id),

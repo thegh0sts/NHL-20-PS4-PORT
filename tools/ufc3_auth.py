@@ -22,6 +22,16 @@ class Account:
     name: str
 
 
+def platform_info(account):
+    """Blaze::PlatformInfo (AIDS), new in NHL 20's Blaze (15.1.1.8.1): who a player is on EA's side and
+    on his platform. Every message that describes a player has it; without it in the login's answer NHL 20
+    read from an empty address for good ("Connecting"). Older games skip the unknown tag."""
+    return Struct(
+        EAID=(STRUCT, Struct(NAME=(STRING, account.name), NID=(INT, account.id), PCID=(INT, account.id))),
+        EXID=(STRUCT, Struct(PSID=(INT, getattr(account, 'psn_id', 0) or 0), XBID=(INT, 0))),
+        PLAT=(INT, PS4_PLATFORM))
+
+
 class IdentityStore:
     def __init__(self):
         self.accounts = {}
@@ -70,12 +80,20 @@ class IdentityStore:
             if not item or item[0] != kind:
                 raise ValueError('missing login field ' + tag)
             return item[1]
-        account = self.redeem_code(field('AUTH', STRING), SERVER_ID, field('EXTI', INT))
+        psn_id = field('EXTI', INT)
+        if not psn_id:  # NHL 20 (Blaze 15.1.1.8.1): in AIDS (platform ids), EXID, PSID; EXTI is 0
+            psn_id = field('AIDS', STRUCT)
+            for tag, kind in (('EXID', STRUCT), ('PSID', INT)):
+                item = psn_id.get(tag)
+                if not item or item[0] != kind:
+                    raise ValueError('missing login field ' + tag)
+                psn_id = item[1]
+        account = self.redeem_code(field('AUTH', STRING), SERVER_ID, psn_id)
         key = secrets.token_hex(32)
         now = int(time.time())
         persona = Struct(DSNM=(STRING, account.name), LAST=(INT, now), PID=(INT, account.id),
                          PLAT=(INT, PS4_PLATFORM), STAS=(INT, 1), XREF=(INT, account.psn_id))
-        session = Struct({'1CON': (INT, 0), 'BUID': (INT, account.id), 'FRST': (INT, 0),
+        session = Struct({'1CON': (INT, 0), 'AIDS': (STRUCT, platform_info(account)), 'BUID': (INT, account.id), 'FRST': (INT, 0),
                           'GEO': (INT, 0), 'KEY': (STRING, key), 'LLOG': (INT, now),
                           'MAIL': (STRING, ''), 'PDTL': (STRUCT, persona), 'UID': (INT, account.id)})
         reply = encode_struct(Struct(ANON=(INT, 0), SESS=(STRUCT, session), SPAM=(INT, 0), UNDR=(INT, 0)))
@@ -92,7 +110,7 @@ def user_authenticated(account, key):
     """
     now = int(time.time())
     return encode_struct([
-        ('1CON', INT, 0), ('ALOC', INT, 1701729619), ('BUID', INT, account.id),
+        ('1CON', INT, 0), ('AIDS', STRUCT, platform_info(account)), ('ALOC', INT, 1701729619), ('BUID', INT, account.id),
         ('CGID', OBJID, (0x7802, 2, account.id)), ('DSNM', STRING, account.name), ('FRST', INT, 0), ('KEY', STRING, key),
         ('LAST', INT, now), ('LLOG', INT, now), ('MAIL', STRING, ''),
         ('NASP', STRING, 'cem_ea_id'), ('PID', INT, account.id), ('PLAT', INT, PS4_PLATFORM),
@@ -121,7 +139,7 @@ def post_auth(account):
 def user_added(account, address=None):
     # UFC UserIdentification has nine fields. The EXID is the simulated PSN
     # account, while AID/ID/ORIG/PIDI refer to the local backend account/persona.
-    user = Struct(AID=(INT, account.id), ALOC=(INT, 1701729619), EXBB=(BLOB, b''),
+    user = Struct(AID=(INT, account.id), AIDS=(STRUCT, platform_info(account)), PLAT=(INT, PS4_PLATFORM), ALOC=(INT, 1701729619), EXBB=(BLOB, b''),
                   EXID=(INT, account.psn_id), ID=(INT, account.id), NAME=(STRING, account.name),
                   NASP=(STRING, 'cem_ea_id'), ORIG=(INT, account.id), PIDI=(INT, account.id))
     # The client supplies its network address later via updateNetworkInfo; do

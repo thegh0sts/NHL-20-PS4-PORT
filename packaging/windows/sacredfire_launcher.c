@@ -3,7 +3,7 @@
  * toolchain with no dependency beyond Windows). GPL-2.0-or-later.
  *
  * Window: the game folder (picker; the game check decides), the game language, online play
- * (Offline, Join server: the host's address, Host server: this PC runs tools\ufc3_server.py for
+ * (Offline, Join server: the host's address, Host server: this PC runs tools\nhl20_server.py for
  * the session, see "Host server" below), the controller for port 1, the game patches (written to bbport.ini as the in-game menu does), fullscreen,
  * the developer switches (frame statistics, Vulkan validation, clear the shader cache, menu
  * trace), the log folder (empty: logs beside the launcher; BB_LOG_DIR wins over the window), Play/Stop, the
@@ -72,6 +72,9 @@ typedef struct {
      * IPv4 address of this PC the friend reaches: LAN or VPN). BB_ONLINE_SERVER is the one in use. */
     int online_mode;
     wchar_t join_address[256], host_address[64];
+    /* Host server: the words of the "Connect with the NHL" screen (empty: nhl20_server.py's own). Written
+     * in the launcher's own window (nhl_launcher.cpp); this one keeps them and passes them on. */
+    wchar_t welcome_text[401], welcome_box[201];
     int fullscreen, clear_cache, validation, frame_stats, menu_trace;
     /* UFC 3, as the GoW3R launcher's Video panel: the PS4 output size, the frame-rate cap,
      * the swapchain present mode; show_fps mirrors bbport.ini. */
@@ -137,6 +140,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_READ_STEP", L"BB_HONEST_LABELS", L"BB_VRAM_RELEASE", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG", L"BB_DISPLAY", L"BB_RENDER", L"BB_DMEM_MB",
+    L"BB_PRIVATE_SESSION", L"BB_WELCOME_TEXT", L"BB_WELCOME_BOX",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -227,6 +231,8 @@ static void settings_load(void) {
         else if (!wcscmp(line, L"player")) wcsncpy(settings.player, value, 16);
         else if (!wcscmp(line, L"online_server")) wcsncpy(settings.join_address, value, 255); /* Join's address */
         else if (!wcscmp(line, L"host_address")) wcsncpy(settings.host_address, value, 63);
+        else if (!wcscmp(line, L"welcome_text")) wcsncpy(settings.welcome_text, value, COUNT(settings.welcome_text) - 1);
+        else if (!wcscmp(line, L"welcome_box")) wcsncpy(settings.welcome_box, value, COUNT(settings.welcome_box) - 1);
         else if (!wcscmp(line, L"online_mode")) {
             for (int i = 0; i < 3; ++i) if (!wcscmp(online_mode_ids[i], value)) { settings.online_mode = i; mode_saved = 1; }
         }
@@ -262,6 +268,7 @@ static void settings_save(void) {
     if (!f) return;
     fwprintf(f, L"player=%ls\nonline_mode=%ls\nonline_server=%ls\nhost_address=%ls\n", settings.player,
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
+    fwprintf(f, L"welcome_text=%ls\nwelcome_box=%ls\n", settings.welcome_text, settings.welcome_box);
     fwprintf(f, L"update=%ls\nupdate_check=%d\ndark=%d\nmonitor=%d\nmonitor_name=%ls\n", settings.update, !settings.update_never,
              settings.dark, settings.monitor, settings.monitor_name);
     fwprintf(f, L"game=%ls\ngamepad=%ls\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
@@ -443,16 +450,17 @@ static DWORD script(const wchar_t *folder, const wchar_t *name, const wchar_t *c
     return run(line, captured, capture_size, 0, INFINITE);
 }
 
-/* ---- Host server: tools\ufc3_server.py with the bundled Python, for one game session ----
+/* ---- Host server: tools\nhl20_server.py with the bundled Python, for one game session ----
  * Play in Host mode, after the preparation: the ports must be free (one in use is reported, never
- * taken over or closed: another UFC3.exe hosting, a ufc3_server.py); the server starts with
+ * taken over or closed: another launcher hosting, a running nhl20_server.py); the server starts with
  * --bind 0.0.0.0, its output in <data>\logs\server-<time>.log; every listener has to answer on the
  * chosen address before the game starts, with BB_ONLINE_SERVER = that address, not loopback (the
  * runtime announces to the peer the interface that routes to the server: runtime_net.c
  * local_address). The server ends with the game (its exit, Stop, the window closed, a failed
  * start); it is in a job object that Windows kills with the launcher if the launcher is killed. */
-static unsigned short host_tcp_ports[] = {42230, 40443, 40080, 10041, 10744, 17502}; /* ufc3_server.py --ports default */
-static unsigned short host_udp_port = 17502;                                       /* ufc3_server.py QOS_PORT */
+static unsigned short host_tcp_ports[] = {42230, 40443, 40080, 10041, 10744, 17502}; /* nhl20_server.py --ports default */
+static unsigned short host_coordinator_port = 10745;                               /* nhl20_server.py QoS coordinator */
+static unsigned short host_udp_port = 17502;                                       /* ufc3_server.py QOS_PORT, used by nhl20_server.py */
 static DWORD host_start_timeout_ms = 30000; /* a first start can be slow (an antivirus scanning python\) */
 static HANDLE server_job, server_process;    /* the play thread owns them; Stop and closing only kill */
 static CRITICAL_SECTION server_lock;
@@ -667,17 +675,18 @@ static int server_failed(void) {
 static int server_start(uint32_t ip) {
     wchar_t address[16], script_path[PATHW], message[1024];
     ip_text(ip, address, 16);
-    join(script_path, PATHW, root, L"tools\\ufc3_server.py");
-    if (!exists(script_path)) { fail(L"tools\\ufc3_server.py is missing next to the launcher: the package is incomplete."); return 1; }
+    join(script_path, PATHW, root, L"tools\\nhl20_server.py");
+    if (!exists(script_path)) { fail(L"tools\\nhl20_server.py is missing next to the launcher: the package is incomplete."); return 1; }
     if (!net_available) { fail(L"Host server: Windows networking (ws2_32.dll) is not available."); return 1; }
     /* Ports already held: not ours to take over or close. */
     wchar_t taken[256] = L""; size_t at = 0;
     for (int i = 0; i < COUNT(host_tcp_ports); ++i)
         if (port_taken(SOCK_STREAM, host_tcp_ports[i])) at += (size_t)_snwprintf(taken + at, 256 - at, L"%ls%u/TCP", at ? L", " : L"", host_tcp_ports[i]);
+    if (port_taken(SOCK_STREAM, host_coordinator_port)) at += (size_t)_snwprintf(taken + at, 256 - at, L"%ls%u/TCP", at ? L", " : L"", host_coordinator_port);
     if (port_taken(SOCK_DGRAM, host_udp_port)) at += (size_t)_snwprintf(taken + at, 256 - at, L"%ls%u/UDP", at ? L", " : L"", host_udp_port);
     if (at) {
-        _snwprintf(message, 1024, L"Host server: port %ls already in use on this PC, so the server cannot start. Another UFC 3 server "
-                                  L"is probably running (another UFC3.exe hosting, or ufc3_server.py): close it, or pick Join server "
+        _snwprintf(message, 1024, L"Host server: port %ls already in use on this PC, so the server cannot start. Another NHL server "
+                                  L"is probably running (the NHL 19 or NHL 20 launcher hosting, or a server in a terminal): close it, or pick Join server "
                                   L"and type its address. (A port reserved by Windows shows in: netsh int ipv4 show excludedportrange tcp)", taken);
         message[1023] = 0; fail(message); return 1;
     }
@@ -689,7 +698,7 @@ static int server_start(uint32_t ip) {
     SECURITY_ATTRIBUTES inheritable = {.nLength = sizeof(inheritable), .bInheritHandle = TRUE};
     HANDLE log = CreateFileW(server_log, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (log == INVALID_HANDLE_VALUE) { _snwprintf(message, 1024, L"Host server: cannot write %ls", server_log); message[1023] = 0; fail(message); return 1; }
-    /* python -E -s -u -X utf8 tools\ufc3_server.py --bind 0.0.0.0 --ports ...: one argument each, no shell. */
+    /* python -E -s -u -X utf8 tools\nhl20_server.py --bind 0.0.0.0 --ports ...: one argument each, no shell. */
     static wchar_t line[32768]; wchar_t ports[128] = L"";
     for (int i = 0, k = 0; i < COUNT(host_tcp_ports); ++i) k += _snwprintf(ports + k, 128 - k, L"%ls%u", i ? L"," : L"", host_tcp_ports[i]);
     line[0] = 0;
@@ -702,9 +711,12 @@ static int server_start(uint32_t ip) {
     {
         char header[PATHW * 3 + 64]; char utf8[PATHW * 3];
         WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8), NULL, NULL);
-        DWORD written; const int n = snprintf(header, sizeof(header), "UFC3.exe host server for %ls: %s\r\n", address, utf8);
+        DWORD written; const int n = snprintf(header, sizeof(header), "NHL 20 launcher host server for %ls: %s\r\n", address, utf8);
         if (n > 0) WriteFile(log, header, (DWORD)strlen(header), &written, NULL);
     }
+    /* The host's welcome words, in the environment: nhl20_server.py reads them there. */
+    game_env(L"BB_WELCOME_TEXT", settings.welcome_text[0] ? settings.welcome_text : NULL);
+    game_env(L"BB_WELCOME_BOX", settings.welcome_box[0] ? settings.welcome_box : NULL);
     logw(L"Host server: starting (log: %ls)\n> %ls\n", server_log, line);
     /* The job: the server dies with the launcher, even when the launcher is killed. */
     HANDLE job = CreateJobObjectW(NULL, NULL);
@@ -877,8 +889,11 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     const wchar_t *prepare[] = {game, L"--out", out};
     if (script(L"scripts", L"prepare.py", prepare, 3, NULL, 0)) { fail(L"prepare.py failed (see the log)"); return 2; }
     if (script(L"scripts", L"link_libc.py", prepare, 3, NULL, 0)) { fail(L"link_libc.py failed (see the log)"); return 2; }
-    const wchar_t *link_args[] = {game, L"--out", out, L"--modules", L"libc.prx", L"libSceFios2.prx"};
-    if (script(L"scripts", L"link_modules.py", link_args, 6, NULL, 0)) { fail(L"link_modules.py failed (see the log)"); return 2; }
+    /* EAWebKit too (the online login loads it at run time; the runtime answers that load with the
+     * linked copy). Same list as scripts/game_check.py. */
+    const wchar_t *link_args[] = {game, L"--out", out, L"--modules", L"libc.prx", L"libSceFios2.prx",
+                                  L"nhl/data/kettle/eawebkit.prx"};
+    if (script(L"scripts", L"link_modules.py", link_args, 7, NULL, 0)) { fail(L"link_modules.py failed (see the log)"); return 2; }
     wchar_t aerolib[PATHW]; join(aerolib, PATHW, root, L"share\\aerolib.inl");
     const wchar_t *names_args[] = {L"--out", out, L"--aerolib", aerolib};
     if (script(L"tools", L"gen_import_names.py", names_args, 4, NULL, 0)) { fail(L"gen_import_names.py failed (see the log)"); return 2; }
@@ -888,6 +903,9 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     const int patched_size = settings.resolution >= 2;
     game_env(L"BB_RENDER", patched_size ? resolution_ids[settings.resolution] : NULL);
     game_env(L"BB_DMEM_MB", patched_size ? L"9216" : NULL);
+    /* Host and Join server: patches.py adds the patches a private session needs (PRIVATE_PATCHES). */
+    const int private_session = settings.online_mode == ONLINE_JOIN || settings.online_mode == ONLINE_HOST;
+    game_env(L"BB_PRIVATE_SESSION", private_session ? L"1" : NULL);
     /* A BB_PATCHES_DIR or BB_PATCHES_CONFIG the launcher was started with wins. */
     wchar_t patches_dir[PATHW], patches_config[PATHW];
     join(patches_dir, PATHW, root, L"patches"); join(patches_config, PATHW, data, L"patches.json");
@@ -929,12 +947,15 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
         wchar_t number[16]; _snwprintf(number, 16, L"%d", settings.monitor); number[15] = 0;
         game_env(L"BB_DISPLAY", settings.monitor > 0 ? number : NULL);
     }
-    game_env(L"BB_USER_NAME", settings.player[0] ? settings.player : NULL); /* the PS4 user name the game shows */
+    /* The PS4 user name the game shows. The PSN account number is made from it, so the two players of a
+     * private session need different ones: without a name of your own you are Host or Guest there. */
+    const int own_name = settings.player[0] && wcscmp(settings.player, L"Player 1");
+    game_env(L"BB_USER_NAME", private_session && !own_name ? (settings.online_mode == ONLINE_HOST ? L"Host" : L"Guest")
+                              : settings.player[0] ? settings.player : NULL);
     game_env(L"BB_LANGUAGE", language_ids[settings.language]); /* a BB_LANGUAGE set before the launcher (a .bat) wins */
-    /* NHL 19: no online play (UFC 3's Join/Host is for its own server); the network mode without a
-     * server, BB_ONLINE_SERVER=127.0.0.1, gets the game past its offline start-up crash (a null
-     * online-service global read by the sim thread). */
-    settings.online_mode = ONLINE_OFFLINE;
+    /* Offline still runs the network mode, with no server (BB_ONLINE_SERVER=127.0.0.1): that gets the
+     * game past its offline start-up crash (a null online-service global read by the sim thread).
+     * Join: the host's server; Host: tools\nhl20_server.py on this PC, at its address. */
     const wchar_t *online = settings.online_mode == ONLINE_HOST ? settings.host_address :
                             settings.online_mode == ONLINE_JOIN ? settings.join_address : NULL;
     if (settings.online_mode == ONLINE_JOIN && !settings.join_address[0] && !given_env(L"BB_ONLINE_SERVER")) {
@@ -943,8 +964,7 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     if (settings.online_mode == ONLINE_HOST && given_env(L"BB_ONLINE_SERVER") && wcscmp(given_env(L"BB_ONLINE_SERVER"), settings.host_address)) {
         fail(L"BB_ONLINE_SERVER differs from the selected Host address. Remove the environment override or select that same local IP."); return 2;
     }
-    (void)online;
-    game_env(L"BB_ONLINE_SERVER", L"127.0.0.1");
+    game_env(L"BB_ONLINE_SERVER", online && online[0] ? online : L"127.0.0.1"); /* a BB_ONLINE_SERVER set before the launcher wins */
     /* The fight scene renders black without precise readbacks of linear images (shadPS4 issue
      * #4375, UFC 4, same engine); precise readbacks deadlock against the GPU write twins, so
      * those stay off. The game asks for flip rate 1 (30 Hz); its simulation follows the real
@@ -1707,10 +1727,8 @@ static void controls_open(void) {
 
 /* The window into the settings; patch switches go to bbport.ini when they changed. */
 static void online_controls(void) {
-    /* NHL 19: Online play stays Offline (the launcher sets the network mode itself). */
-    SendMessageW(control(ID_MODE), CB_SETCURSEL, ONLINE_OFFLINE, 0);
-    EnableWindow(control(ID_MODE), FALSE);
-    int mode = ONLINE_OFFLINE;
+    EnableWindow(control(ID_MODE), !running);
+    const int mode = clampi((int)SendMessageW(control(ID_MODE), CB_GETCURSEL, 0, 0), COUNT(online_mode_names));
     EnableWindow(control(ID_ONLINE), !running && mode == ONLINE_JOIN);
     EnableWindow(control(ID_HOST), !running && mode == ONLINE_HOST);
     EnableWindow(control(ID_HOSTSCAN), !running && mode == ONLINE_HOST);
@@ -2216,7 +2234,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     { wchar_t *slash = wcsrchr(root, L'\\'); if (slash) *slash = 0; }
     SetCurrentDirectoryW(root);
     int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    int first = 1, play_now = 0, steam_only = 0, classic = argc > 1;
+    int first = 1, play_now = 0, offline_once = 0, steam_only = 0, classic = argc > 1;
     if (argc >= 3 && !wcscmp(argv[1], L"--after")) { /* an in-game restart waits for the previous game process (its GPU device) */
         HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(argv[2], NULL, 10));
         if (old) { WaitForSingleObject(old, 30000); CloseHandle(old); }
@@ -2228,12 +2246,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if (!wcscmp(argv[i], L"--game") && i + 1 < argc) game_argument = argv[++i];
         else if (!wcscmp(argv[i], L"--play")) play_now = 1;
         else if (!wcscmp(argv[i], L"--classic")) { /* any argument means this window */ }
-        else if (!wcscmp(argv[i], L"--offline")) { /* always is */ }
+        else if (!wcscmp(argv[i], L"--offline")) offline_once = 1;
         else if (!wcscmp(argv[i], L"--add-to-steam")) steam_only = 1;
         else if (!wcscmp(argv[i], L"--check-host") && i + 1 < argc) check_host = argv[++i];
         else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"-h")) {
-            logw(L"SacredFire.exe [--play] [--classic] [--game <folder>] [game options]\n"
-                 L"  Without arguments: the launcher. --classic: the old launcher window. --play starts the game with the saved settings.\n"
+            logw(L"SacredFire.exe [--play [--offline]] [--classic] [--game <folder>] [game options]\n"
+                 L"  Without arguments: the launcher. --classic: the old launcher window. --play starts the game with the saved settings,\n"
+                 L"  with --offline without the online mode this once.\n"
                  L"  BB_DATA_DIR, BB_GAME_DIR, BB_LOG_DIR, BB_TIMEOUT and the other variables of run.sh apply.\n");
             return 0;
         } else if (extra_count < 64) extra[extra_count++] = argv[i];
@@ -2274,6 +2293,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         open_log_file(NULL);
         if (!settings.game[0]) { fail(L"No game folder: start the launcher once to choose it, or use --game <folder>."); return 2; }
         settings_save();
+        if (offline_once) settings.online_mode = ONLINE_OFFLINE; /* this run only: not saved */
         const DWORD code = play(extra, extra_count);
         if (log_file) fclose(log_file);
         return (int)code;

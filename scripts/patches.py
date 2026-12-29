@@ -40,6 +40,9 @@ GAME_PATCH_KEYS={'patch_60fps':'CrashTeamRacing.xml/60 FPS Unlock',
 
 
 RENDER_PATCHES={'1440':'NHL20-Resolution.xml/Resolution 2560x1440','2160':'NHL20-Resolution.xml/Resolution 3840x2160'}
+# A private session on our own server (tools/nhl20_server.py, BB_PRIVATE_SESSION=1): every player needs the same ones.
+PRIVATE_PATCHES=("NHL20-Private.xml/Online roster: the game's own",
+                 "NHL20-Private.xml/Online search: without EA's ping measurement")
 
 
 def read_settings(path):
@@ -143,6 +146,8 @@ def external_selection(found, config, ini=None):
     render=RENDER_PATCHES.get(os.environ.get('BB_RENDER',''))
     if render:
         enabled-=set(RENDER_PATCHES.values()); enabled.add(render); disabled.discard(render)
+    if os.environ.get('BB_PRIVATE_SESSION')=='1':
+        enabled|=set(PRIVATE_PATCHES); disabled-=set(PRIVATE_PATCHES)
     for key,patch in GAME_PATCH_KEYS.items():
         if (ini or {}).get(key)=='1': enabled.add(patch); disabled.discard(patch)
     return [(key,path,meta) for key,path,meta in found

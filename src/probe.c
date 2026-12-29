@@ -340,6 +340,7 @@ int main(int argc, char **argv) {
     platform_watchdog_start(timeout_seconds, NULL); /* 0 disables the watchdog */
     FILE *f = fopen(argv[1], "rb");
     if (!f) fail("cannot open boot file; run prepare.py first");
+    runtime_set_linked_modules(argv[1]);
     char magic[8];
     if (fread(magic, 1, 8, f) != 8 || (memcmp(magic, "BBPROBE1", 8) && memcmp(magic, "BBPROBE2", 8) && memcmp(magic,"BBPROBE3",8) && memcmp(magic,"BBPROBE4",8) && memcmp(magic,"BBPROBE5",8))) fail("bad boot file signature");
     uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
@@ -579,7 +580,8 @@ int main(int argc, char **argv) {
             typedef int (ABI *ModuleInit)(uint64_t,void *,void *);
             int result=((ModuleInit)(image+modules[m].init))(0,NULL,NULL);
             printf("Module %" PRIu64 " initializer returned %d\n",m,result);
-            if (result) fail("module initializer failed");
+            /* module_start: 0 = started and resident; 1 = SCE_KERNEL_START_NO_RESIDENT (EAWebKit). */
+            if (result != 0 && result != 1) fail("module initializer failed");
         }
     }
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);

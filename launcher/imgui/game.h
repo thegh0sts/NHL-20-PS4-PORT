@@ -12,7 +12,12 @@
 #define GAME_RELEASES_URL "https://github.com/thegh0sts/NHL-20-PS4-PORT/releases/latest"
 #define GAME_STARTER_WINDOWS "NHL20.exe" // started with --play (the Windows launcher's game start)
 #define GAME_STARTER_LINUX "nhl20.sh"    // started with --play (the Linux package's game start)
-#define GAME_HAS_ONLINE 0                // the port plays NHL 20 offline only
+#ifdef _WIN32                            // private games between two PCs (Host server, Join server)
+#define GAME_HAS_ONLINE 1
+#else
+#define GAME_HAS_ONLINE 0
+#endif
+#define GAME_HAS_OVERTIME 0              // Overtime online is NHL 19's only
 #define GAME_RENDERS 4                   // 900p, 1080p, 1440p, 4K (patches/NHL20-Resolution.xml)
 #define GAME_RENDER_CREDIT "Based on Kravickas's patch."
 // Its languages, and the PS4's number of each.

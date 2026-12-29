@@ -1161,6 +1161,26 @@ struct PageManager::Impl {
 
     virtual void Protect(VAddr address, size_t size, Core::MemoryPermission perms) = 0;
 
+    /// One guest read stepped over and over at the same place: the game polls it, or the read never
+    /// gets through. Reported once, to find what the game waits for.
+    static void NoteRepeatedRead(u64 rip, VAddr addr) {
+        static std::atomic<u64> last_rip{0}, last_addr{0}, repeats{0};
+        static std::atomic<bool> reported{false};
+        if (last_rip.load(std::memory_order_relaxed) != rip ||
+            last_addr.load(std::memory_order_relaxed) != addr) {
+            last_rip.store(rip, std::memory_order_relaxed);
+            last_addr.store(addr, std::memory_order_relaxed);
+            repeats.store(0, std::memory_order_relaxed);
+            return;
+        }
+        if (repeats.fetch_add(1, std::memory_order_relaxed) == 200'000 && !reported.exchange(true)) {
+            std::printf("Repeated read: +0x%llx reads 0x%llx over and over (200000 times in a row)\n",
+                        static_cast<unsigned long long>(rip - GuestImage),
+                        static_cast<unsigned long long>(addr));
+            std::fflush(stdout);
+        }
+    }
+
     static bool GuestFaultSignalHandler(void* context, void* fault_address) {
         const auto addr = reinterpret_cast<VAddr>(fault_address);
         NoteFaultSite(context, addr);
@@ -1222,6 +1242,7 @@ struct PageManager::Impl {
                         read_step_over_gpu.fetch_add(1, std::memory_order_relaxed);
                     } else if (ArmStep(context, addr, true)) {
                         read_steps.fetch_add(1, std::memory_order_relaxed);
+                        NoteRepeatedRead(guest_rip, addr);
                         return true;
                     }
                 } else {
