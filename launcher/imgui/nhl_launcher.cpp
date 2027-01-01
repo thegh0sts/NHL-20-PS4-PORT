@@ -2382,7 +2382,7 @@ private:
         if (title == "Game resolution") return sizes[settings_.render];
 #ifdef _WIN32
         if (title == "Online play") return kOvertime ? "Overtime online plays the community on Puck Peak's servers. Host server and Join server are for a private game between two PCs."
-                                                      : "Host server and Join server are for a private game between two PCs: one of you hosts, the other joins.";
+                                                      : "Host server and Join server are for a private game between two PCs: Online Versus, Online Shootout or NHL Threes.";
 #else
         if (title == "Online play") return "Overtime online plays the community on Puck Peak's servers.";
 #endif

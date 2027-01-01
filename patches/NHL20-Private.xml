@@ -25,4 +25,13 @@
       <Line Type="bytes" Address="0x393110C" Relocate="false" Signature="84 C0 0F 84 2A 04 00 00" Value="84C0660F1F440000"/>
     </PatchList>
   </Metadata>
+  <!-- Setting up a found match (the lobby's configure step, 0x2666cf0) first asks PSN for the two players'
+       profiles again and refuses a second request while that runs, which NHL Threes makes. As in NHL 19
+       (see NHL19-Private.xml there), the jump for "nothing to ask for" (0x2666ef6: jle 0x2666f9e) is always
+       taken. Only names and avatars come from those profiles. -->
+  <Metadata Name="Online match: set up without PSN profiles" AppVer="01.20" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x2A66EF4" Relocate="false" Signature="85 C0 0F 8E A2 00 00 00" Value="85C090E9A2000000"/>
+    </PatchList>
+  </Metadata>
 </Patch>

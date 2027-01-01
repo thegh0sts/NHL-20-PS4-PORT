@@ -42,14 +42,20 @@ To change controller buttons and keys, choose **Open the old launcher** in the m
 
 ## Online
 
-The port doesn't connect to EA's servers. For a **private 1v1** with a friend (in testing), both on the
+The port doesn't connect to EA's servers. For a **private 1v1** with a friend (beta), both on the
 same home network or a VPN such as Tailscale:
 
 1. **Host:** Settings > Online > **Host server**, pick your address, send it to your friend, press **Play**.
 2. **Friend:** Settings > Online > **Join server**, type in that address, press **Play** after the host has.
-3. **Both:** open Online Versus, pick a team and start the game, the second player within 60 seconds of the first.
+3. **Both:** open the same mode, pick a team and start the game, the second player within 60 seconds of the first.
 
-Use different player names. If Windows Firewall asks about Python or the game, allow both, on both PCs.
+- **Online Versus** and **Online Shootout**: that's all.
+- **NHL Threes**, timed periods: once you've found each other, both pick players and press ready, one of you picks the arena, then both press ready again.
+- **NHL Threes**, race to goals: set up, but nobody has played it yet. Tell us how it goes.
+
+**Recent Games and Stats Central show an error** on a private server: it keeps no records. Close the message and carry on.
+
+Both need the same version of this port and different player names. If Windows Firewall asks about Python or the game, allow both, on both PCs.
 
 ## Problems
 

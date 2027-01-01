@@ -84,7 +84,7 @@ def _encode_value(t: int, v) -> bytes:
     if t in (INT, TIME):
         return encode_int(int(v))
     if t == STRING:
-        raw = v.encode('utf-8') if isinstance(v, str) else bytes(v)
+        raw = v.encode('utf-8', 'surrogateescape') if isinstance(v, str) else bytes(v)
         return encode_int(len(raw) + 1) + raw + b'\0'
     if t == BLOB:
         raw = bytes(v)
@@ -146,7 +146,9 @@ def _decode_value(t: int, data: bytes, pos: int):
         if t == STRING:
             if not raw.endswith(b'\0'):
                 raise ValueError('unterminated TDF string')
-            return raw[:-1].decode('utf-8', 'strict'), pos
+            # Some strings hold packed data (NHL 20's "herounlocks" in an NHL Threes lobby): keep bytes that
+            # are not text as they are, so that they go out again unchanged.
+            return raw[:-1].decode('utf-8', 'surrogateescape'), pos
         return raw, pos
     if t == STRUCT:
         if pos < len(data) and data[pos] == 2:  # struct with a version prefix (heat2 "has base")

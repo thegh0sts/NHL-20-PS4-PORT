@@ -221,6 +221,19 @@ class Matchmaking(unittest.TestCase):
         self.setUp()
         self.assertEqual(len(self.pair(SA_TEAM_ID='4')), 2)  # another team is no reason
 
+    def test_a_shootout_has_its_rules_and_meets_no_versus_player(self):
+        shootout = dict(scenario='online_shootout_competitive', SA_GAMEATTRIBUTE_GAMEMODE='25',
+                        SA_GAMEATTRIBUTE_SHOOTOUTRULES='1', SA_GAMEATTRIBUTE_SHOOTOUTSHOTS='5')
+        self.assertEqual(self.pair(**shootout), {})  # the first player searches for Online Versus
+        third = Account(1000000003, 333, 'Third')
+        self.writers[third.id] = Writer()
+        _, notes = self.send(games.START_MATCHMAKING_SCENARIO, search('192.168.1.12', **shootout), third, '192.168.1.12')
+        found = self.setups(notes)
+        self.assertEqual(set(found), {id(self.writers[GUEST.id]), id(self.writers[third.id])})
+        attributes = dict(next(iter(found.values()))['GAME'][1]['ATTR'][1][2])
+        self.assertEqual((attributes['NHL_GameType'], attributes['NHL_ShootoutRules'],
+                          attributes['NHL_ShootoutShotsPerRound']), ('25', '1', '5'))
+
     def test_the_players_own_game_is_the_template(self):
         self.send(games.CREATE_GAME, create('192.168.1.10', 6), HOST, '192.168.1.10')
         game = next(iter(self.pair().values()))['GAME'][1]
@@ -233,6 +246,20 @@ class Matchmaking(unittest.TestCase):
             self.send(games.START_MATCHMAKING_SCENARIO,
                       Struct(SCNA=(MAP, None), CMGD=(STRUCT, Struct(PNET=(UNION, address('10.0.0.1'))))), HOST, '10.0.0.1')
         self.assertTrue(any('refused' in line for line in self.lines))
+
+    def test_a_threes_match_has_all_six_rules_and_versus_none(self):
+        names = ['NHL_Stipulation' + n for n in ('Type', 'PeriodLength', 'GoalLimit', 'WinByTwo', 'MoneyPucks', 'RealTimeClock')]
+        for number, (mode, kind) in enumerate((('18', '0'), ('19', '1'), ('23', None))):
+            players = [Account(1000000010 + 2 * number + i, 400 + 2 * number + i, f'P{number}{i}') for i in (0, 1)]
+            for i, player in enumerate(players):
+                self.writers[player.id] = Writer()
+                ip = f'192.168.2.{10 * number + i + 1}'
+                _, notes = self.send(games.START_MATCHMAKING_SCENARIO,
+                                     search(ip, scenario=f's{mode}', SA_GAMEATTRIBUTE_GAMEMODE=mode), player, ip)
+            found = self.setups(notes)
+            attributes = dict(next(iter(found.values()))['GAME'][1]['ATTR'][1][2])
+            self.assertEqual([attributes.get(n) for n in names],
+                             [kind, '2', '5', '0', '1', '1'] if kind else [None] * 6, mode)
 
 
 class Census(unittest.TestCase):
@@ -359,6 +386,10 @@ class Groups(unittest.TestCase):
         reply = decode_struct(nhl20_server.matchmaking_game_type(Struct(MGCT=(INT, 1), MGGS=(INT, 1))))[0]
         self.assertEqual((reply['MGCT'][1], reply['MGGT'][1]), (1, nhl20_server.MATCHMAKING_GAME_TYPE))
 
+    def test_online_shootout_has_its_own_match_type(self):
+        reply = decode_struct(nhl20_server.matchmaking_game_type(Struct(MGCT=(INT, 1), MGGS=(INT, 2))))[0]
+        self.assertEqual(reply['MGGT'][1], 'ONLINE_SHOOTOUT_COMPETITIVE')
+
     def test_a_found_match_has_its_settings(self):
         config = dict(decode_struct(nhl20_server.base.client_config_reply(None))[0]['CONF'][1][2])
         samples = (int(config['NETWORK_LATENCY_RECENT_STATS_SPAN_SECONDS']) * 1000
@@ -378,6 +409,30 @@ class Groups(unittest.TestCase):
         self.assertNotIn(11, set(types(settings)))
         self.assertEqual(settings['QCNF'][1]['QCP'][1], nhl20_server.COORDINATOR_PORT)
         self.assertEqual(list(settings), sorted(settings))
+
+    def test_only_threes_goes_on_in_the_lobby_after_the_two_have_met(self):
+        for mode, wanted in ((1, 0), (2, 0), (18, 1), (19, 1)):
+            rules = decode_struct(nhl20_server.online_game_setup_config(Struct(GSGT=(INT, mode))))[0]
+            self.assertEqual((rules['OPME'][1], rules['OUGS'][1]), (wanted, wanted), mode)
+
+    def test_recent_games_and_leaderboards_are_refused_not_empty(self):
+        for request in ((0x1c, 7), (0x1c, 8), (7, 0x11)):
+            with self.assertRaises(nhl20_server.base.Refused):
+                nhl20_server.base.HANDLERS[request](Struct())
+
+    def test_threes_has_its_own_match_type(self):
+        for mode, kind in ((18, 'GM3ON3_TIMEDPERIODS_OTP'), (19, 'GM3ON3_RACEGOALS_OTP')):
+            reply = decode_struct(nhl20_server.matchmaking_game_type(Struct(MGCT=(INT, 1), MGGS=(INT, mode))))[0]
+            self.assertEqual(reply['MGGT'][1], kind)
+
+    def test_packed_unlocks_reach_the_other_player_unchanged(self):
+        # NHL Threes stores which players, mascots and arenas are unlocked as packed bytes in a string.
+        packed = b'x\xda\xd35\x04\x5c\x02\xff'
+        request = encode_struct([('ATTR', MAP, (STRING, STRING, [('herounlocks', packed)])),
+                                 ('GID', INT, 7), ('PID', INT, HOST.id)])
+        decoded = decode_struct(request)[0]
+        self.assertEqual(encode_struct(decoded), request)
+        next(iter(decoded['ATTR'][1][2]))[1].encode('ascii', 'backslashreplace')  # and can be logged
 
 
 class NewSettings(unittest.TestCase):

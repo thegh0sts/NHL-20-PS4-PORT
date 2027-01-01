@@ -3,7 +3,7 @@
 """NHL 20 online server for playing with a friend (run by the player who hosts).
 
 NHL 19's server (its port's tools/nhl19_server.py, where private 1v1 matches work) with NHL 20's names.
-Not tested with NHL 20 yet. The eboot addresses and layouts in the comments are NHL 19's.
+Online Versus, Online Shootout and NHL Threes have been played. The eboot addresses and layouts in the comments are NHL 19's.
 
 The UFC 3 server (tools/ufc3_server.py: redirector, Nucleus, Blaze login and game sessions) with
 NHL 19's answers where the two games differ. NHL 19 runs Blaze SDK 15.1.1.7.1 and DirtySDK
@@ -377,6 +377,18 @@ base.send_game_notes = _send_notes
 base.HANDLERS[(STATS, GET_STAT_GROUP)] = stat_group
 base.HANDLERS[(STATS, GET_STATS_BY_GROUP_ASYNC)] = stats_by_group_async
 
+# Stats Central asks for the list of leaderboards (0x11, by folder: "Versus"), which would come later as a
+# notification; after an empty reply its loading screen stayed for good. There are none here: an error, which
+# the game shows with a way back (seen with Recent Games).
+GET_LEADERBOARD_TREE_ASYNC = 0x11
+
+
+def no_leaderboards(request) -> bytes:
+    raise base.Refused(f'no leaderboards here (Stats Central, "{_request_value(request, "NAME", "")}")')
+
+
+base.HANDLERS[(STATS, GET_LEADERBOARD_TREE_ASYNC)] = no_leaderboards
+
 
 # ThirdPartyOptIn (component 0x86c): the "Connect with the NHL" screen of the first sign-in. The game
 # asks getStatus (1) and shows the screen while the answer is 0 (not specified; 1 opted in, 2 opted
@@ -650,9 +662,18 @@ GAME_ATTRIBUTES = {
     'ICING': 'NHL_Icing', 'OFFSIDES': 'NHL_Offsides', 'TIEBREAKER': 'NHL_Tiebreaker',
     'GOALIECONTROL': 'NHL_ShootoutGoalieControl', 'SKILLLEVEL': 'NHL_SkillLevel',
     'GAMESTYLE': 'NHL_GameStyle',
+    'SHOOTOUTRULES': 'NHL_ShootoutRules', 'SHOOTOUTSHOTS': 'NHL_ShootoutShotsPerRound',  # Online Shootout
     'ROSTERCRC': 'NHL_RosterCRC', 'TUNERSETCRC': 'NHL_TunerCRC', 'PLAYERCLASSCRC': 'NHL_PlayerClassCRC',
     'MATCHUPHASH': 'NHL_MatchupHash', 'HOSTSIDE': 'NHL_HostSide', 'PRIVATEGAMEKEY': 'NHL_PrivateGameKey',
 }
+# NHL Threes searches without its own rules, but the match needs them: the host copies them from the match's
+# attributes into the lobby (eboot 0x2688c05; all six or none, and only with OUGS in the lobby's rules).
+# Without them NHL 19 stayed on an empty screen for good. Type: 0 timed periods, 1 race to goals. The other
+# numbers are the game's own for unranked Threes (gm_3on3_vs_unranked.json); what EA used online is not known.
+# The real-time clock is new in NHL 20. Period length 1 to 4, goal limit 1 to 10 in NHL 19.
+THREES_RULES = {'NHL_StipulationPeriodLength': '2', 'NHL_StipulationGoalLimit': '5', 'NHL_StipulationWinByTwo': '0',
+                'NHL_StipulationMoneyPucks': '1', 'NHL_StipulationRealTimeClock': '1'}
+THREES_RULE_TYPES = {'18': '0', '19': '1'}  # by game type (NHL_GameType)
 # What the game itself asks to be the same ("MatchExact"), with a name for the log. After the match it
 # compares roster and tuner once more and leaves when they differ (eboot 0x15ef670).
 MUST_MATCH = (('GAMEMODE', 'game mode'), ('ROSTERCRC', 'roster'), ('TUNERSETCRC', 'gameplay tuner'),
@@ -715,6 +736,8 @@ def matchmake(request, account, writer, peer_ip, log):
         settings['GTYP'] = (STRING, '')
     attributes = dict(games.string_map(gmcd, 'ATTR', (STRING, STRING, [])))
     attributes.update(game_attributes(other.criteria))
+    if attributes.get('NHL_GameType') in THREES_RULE_TYPES:
+        attributes.update(THREES_RULES, NHL_StipulationType=THREES_RULE_TYPES[attributes['NHL_GameType']])
     gmcd['ATTR'] = (MAP, (STRING, STRING, sorted(attributes.items())))
     flags = other.criteria.get('SA_CREATEGAME_GAMESETTINGS', '')
     if flags.isdecimal():
@@ -859,6 +882,19 @@ def submit_game_report(request) -> bytes:
 
 base.HANDLERS[(GAME_REPORTING, SUBMIT_GAME_REPORT)] = submit_game_report
 
+# Recent Games asks for a view of the past matches: what it is (8, by name, "SORecentGames") and its rows (7).
+# The table's columns come with the answer; with an empty one the game sorts by a column that is not there and
+# stops for good (NHL 19). No matches are kept and the columns' layout is not known: an error instead.
+GET_GAME_REPORT_VIEW, GET_GAME_REPORT_VIEW_INFO = 0x7, 0x8
+
+
+def no_recent_games(request) -> bytes:
+    raise base.Refused('no past matches are kept (Recent Games)')
+
+
+base.HANDLERS[(GAME_REPORTING, GET_GAME_REPORT_VIEW)] = no_recent_games
+base.HANDLERS[(GAME_REPORTING, GET_GAME_REPORT_VIEW_INFO)] = no_recent_games
+
 
 def create_or_join_group(request, account, writer, peer_ip, log):
     games = ufc3_games
@@ -902,6 +938,10 @@ GET_ONLINE_GAME_SETUP_CONFIG = 0x1
 
 MATCHMAKING, PLAY_CPU, PLAY_FRIENDS = 0, 1, 2
 ONLINE_GAME_TYPES = ((MATCHMAKING, 1, 1), (PLAY_FRIENDS, 0, 2))  # (type, one side only, players)
+# Lobbies that go on after the two have met: NHL Threes picks players and an arena then. With this step off
+# the lobby goes straight to setting up the match (state 4), where the game no longer tells its screens what
+# changed in the lobby (NHL 19 eboot 0x256e1b0: only in state 3): both were ready and neither screen heard of it.
+POST_MATCHUP_MODES = {18, 19}
 
 
 def online_game_setup_config(request) -> bytes:
@@ -924,7 +964,9 @@ def online_game_setup_config(request) -> bytes:
         # Named players who must be there: none. Any other number makes the lobby take side leaders only
         # from its 'requiredusers' list (eboot 0x259bf40); ours is empty, so nobody could press ready.
         OTMR=(INT, 0),
-        OUSS=(INT, 1), OUTD=(INT, 1)))  # side slots, team data
+        OUSS=(INT, 1), OUTD=(INT, 1),  # side slots, team data
+        OPME=(INT, int(mode in POST_MATCHUP_MODES)),
+        OUGS=(INT, int(mode in POST_MATCHUP_MODES))))  # the match has Threes rules (THREES_RULES)
 
 
 base.HANDLERS[(GAME_SETUP, GET_ONLINE_GAME_SETUP_CONFIG)] = online_game_setup_config
@@ -936,13 +978,22 @@ base.HANDLERS[(GAME_SETUP, GET_ONLINE_GAME_SETUP_CONFIG)] = online_game_setup_co
 # reads from address 0 (eboot 0x10fb06d): the search screen stays for good and no request comes.
 GET_MATCHMAKING_GAME_TYPE = 0x5
 MATCHMAKING_GAME_TYPE = 'ONLINE_PLAYNOW_CASUAL_H2H'  # exactly 2 players, no dirtycast: player to player
+# By lobby (MGGS): 1 Online Versus, 2 Online Shootout (its "onlinegametype" in online_shootout_setup.json).
+# Shootout's "competitive" settings are the twin of Online Versus' above (2 players, no dirtycast, a
+# scenario of their own); the "unranked" ones name no scenario. Both have been played.
+# NHL Threes' lobby asks with the match type itself: 18 timed periods (seen on 2027-01-01), so 19 should be the
+# race to goals. Both types allow up to 6 players on EA's match servers (dirtycast), but this server makes
+# matches of two, connected directly.
+MATCHMAKING_GAME_TYPES = {1: MATCHMAKING_GAME_TYPE, 2: 'ONLINE_SHOOTOUT_COMPETITIVE',
+                          18: 'GM3ON3_TIMEDPERIODS_OTP', 19: 'GM3ON3_RACEGOALS_OTP'}
 
 
 def matchmaking_game_type(request) -> bytes:
-    users = _request_value(request, 'MGCT', 1)
-    print(f'{base.stamp()} game setup: match type asked for {users} user(s), mode '
-          f'{_request_value(request, "MGGS", 0)}: {MATCHMAKING_GAME_TYPE}', flush=True)
-    return encode_struct(Struct(MGCT=(INT, users), MGGT=(STRING, MATCHMAKING_GAME_TYPE),
+    users, mode = _request_value(request, 'MGCT', 1), _request_value(request, 'MGGS', 0)
+    kind = MATCHMAKING_GAME_TYPES.get(mode, MATCHMAKING_GAME_TYPES[1])
+    print(f'{base.stamp()} game setup: match type asked for {users} user(s), mode {mode}: {kind}'
+          f'{"" if mode in MATCHMAKING_GAME_TYPES else " (MODE NOT KNOWN: Online Versus is a guess)"}', flush=True)
+    return encode_struct(Struct(MGCT=(INT, users), MGGT=(STRING, kind),
                                 MHGO=(INT, _request_value(request, 'MHGO', 0))))
 
 
@@ -1035,6 +1086,7 @@ def use_roster(save):
 
 async def main():
     global QOS_MODE
+    sys.stdout.reconfigure(errors='backslashreplace')  # packed data in a log line must not stop a request
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--qos', choices=('coordinator', 'none'), default='coordinator',
                    help='QoS config sent in preAuth (see the module docstring)')
